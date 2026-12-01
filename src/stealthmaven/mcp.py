@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import sys
 from typing import IO, Any
 
@@ -382,6 +383,20 @@ def _text(text: str) -> dict[str, Any]:
 
 def _error(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def claim_stdout() -> IO[str]:
+    """Keep stdout for protocol messages and return it.
+
+    Anything else this process prints, and anything a child process writes to its
+    inherited stdout (a browser download, say), goes to stderr from here on.
+    """
+    sys.stdout.flush()
+    fd = sys.stdout.fileno()
+    protocol = os.dup(fd)
+    os.dup2(sys.stderr.fileno(), fd)
+    sys.stdout = sys.stderr
+    return open(protocol, "w", encoding="utf-8", newline="\n", closefd=True)  # noqa: SIM115
 
 
 def _utf8(stream, **kwargs):

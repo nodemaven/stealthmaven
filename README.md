@@ -19,12 +19,24 @@ takes a session id in its username, and with NodeMaven's gateway out of the box.
 
 > Early release: the API may still change between minor versions.
 
+<!-- mcp-name: io.github.nodemaven/stealthmaven -->
+
 ## Install
 
 ```bash
 pip install stealthmaven
-python -m patchright install chromium
 ```
+
+Or run it without installing, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx stealthmaven open https://example.com
+```
+
+The first launch downloads patchright's Chromium, once per machine.
+`stealthmaven install` does that ahead of time (`--with-deps` on Linux also
+installs the system libraries it needs); `STEALTHMAVEN_NO_DOWNLOAD=1` turns the
+automatic download off.
 
 ## Use
 
@@ -72,8 +84,8 @@ client hints stay the browser's own. On a desktop the real screen is left alone.
 `screen=(1600, 900)` gives that screen on any machine - and with it the
 headless mode, so no window - and `screen=None` turns this off.
 
-`engine="camoufox"` (Firefox, `pip install "stealthmaven[camoufox]"` and
-`python -m camoufox fetch`) uses the same proxy, lookup, timezone and languages;
+`engine="camoufox"` (Firefox, `pip install "stealthmaven[camoufox]"`; Camoufox
+downloads its browser on first launch, or `stealthmaven install --camoufox`) uses the same proxy, lookup, timezone and languages;
 Camoufox builds the rest of its fingerprint itself; its WebRTC candidates carry
 the exit's address. It gets past more commercial anti-bot services than Chromium
 on patchright - Kasada among them - so use it where the default engine is
@@ -94,6 +106,7 @@ stealthmaven check --country us       # what public bot detectors say
 stealthmaven serve --country us       # a browser other tools connect to over CDP
 stealthmaven exit --country us        # where the exit is, no browser
 stealthmaven profiles
+stealthmaven install                  # download the browser now
 ```
 
 `open` without a URL shows a start page with the identity the browser was given
@@ -138,13 +151,17 @@ element refs), `click`, `type`, `press`, `scroll`, `back`, `extract_text`,
 Over stdio, for Claude Code, Claude Desktop, Cursor and other local clients:
 
 ```json
-{"command": "stealthmaven", "args": ["mcp", "--country", "us"],
+{"command": "uvx", "args": ["stealthmaven", "mcp", "--country", "us"],
  "env": {"NODEMAVEN_LOGIN": "...", "NODEMAVEN_PASSWORD": "..."}}
 ```
 
 ```bash
-claude mcp add stealthmaven -- stealthmaven mcp --country us
+claude mcp add stealthmaven -- uvx stealthmaven mcp --country us
 ```
+
+With `pip install stealthmaven`, the command is `stealthmaven` and the arguments
+start at `mcp`. The browser starts on the first tool call; on a machine without
+Chromium that first call also downloads it.
 
 Over Streamable HTTP, for clients that connect to a URL:
 

@@ -20,7 +20,7 @@ import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import geo, identity, profiles, useragent
+from . import geo, identity, install, profiles, useragent
 from . import screen as screens
 from .proxy import ProxySource, new_session_id, pick_source
 from .relay import Relay
@@ -192,8 +192,8 @@ def launch(
         unless `timezone` and `locale` are given.
     headless: off by default. A headless browser gets the screen below.
     engine: "patchright" (Chromium, the default) or "camoufox" (Firefox with its own
-        fingerprint; needs `pip install "stealthmaven[camoufox]"` and
-        `python -m camoufox fetch`). The proxy, the exit lookup and the identity's
+        fingerprint; needs `pip install "stealthmaven[camoufox]"`, and downloads
+        its browser on first launch). The proxy, the exit lookup and the identity's
         timezone, languages and place are the same for both.
     screen: Chromium only. "auto" (default): where a window has no desktop to land
         on - a server, a Windows service, or `headless=True` - the browser runs
@@ -400,8 +400,7 @@ def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise RuntimeError(
-            'the camoufox engine needs: pip install "stealthmaven[camoufox]", '
-            "then python -m camoufox fetch"
+            'the camoufox engine needs: pip install "stealthmaven[camoufox]"'
         ) from exc
     pw = sync_playwright().start()
     try:
@@ -433,6 +432,8 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
     pw = sync_playwright().start()
     try:
         override = None
+        if not channel and not executable_path:
+            install.ensure_chromium(pw.chromium.executable_path)
         if size:
             headless = True
         if headless and not channel and not executable_path:

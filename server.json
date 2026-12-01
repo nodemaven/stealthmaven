@@ -1,0 +1,58 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.nodemaven/stealthmaven",
+  "title": "stealthmaven",
+  "description": "A real Chromium for AI agents whose timezone, languages and WebRTC match its proxy exit",
+  "repository": {
+    "url": "https://github.com/nodemaven/stealthmaven",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "stealthmaven",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--country",
+          "description": "NodeMaven exit country, e.g. us",
+          "isRequired": false
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "NODEMAVEN_LOGIN",
+          "description": "NodeMaven proxy login (dashboard); or set STEALTHMAVEN_PROXY for another provider",
+          "isRequired": false
+        },
+        {
+          "name": "NODEMAVEN_PASSWORD",
+          "description": "NodeMaven proxy password",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "STEALTHMAVEN_PROXY",
+          "description": "Any provider's proxy URL, with {session} where its session id goes",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "IPINFO_TOKEN",
+          "description": "Optional ipinfo.io token for the exit lookup",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

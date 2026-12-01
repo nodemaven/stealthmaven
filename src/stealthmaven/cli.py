@@ -165,7 +165,9 @@ def _cmd_mcp(a) -> int:
         "screen": _screen(a.screen),
     }
     if not a.http:
-        McpServer(Session(options)).serve()
+        from .mcp import claim_stdout
+
+        McpServer(Session(options), stdout=claim_stdout()).serve()
         return 0
     import io
     import os
@@ -188,6 +190,23 @@ def _cmd_mcp(a) -> int:
         port=a.port, ready=announce
     )
     return 0
+
+
+def _cmd_install(a) -> int:
+    from . import install
+
+    code = install.run_installer(install.chromium_command(with_deps=a.with_deps))
+    if code != 0:
+        return code
+    if a.camoufox:
+        try:
+            import camoufox  # noqa: F401
+        except ImportError:
+            print('the camoufox engine needs: pip install "stealthmaven[camoufox]"',
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        code = install.run_installer(install.camoufox_command())
+    return code
 
 
 def _cmd_profiles(a) -> int:
@@ -264,6 +283,13 @@ def parser() -> argparse.ArgumentParser:
         help="also accept this Host/Origin, e.g. a tunnel's name (needs STEALTHMAVEN_MCP_TOKEN)",
     )
     m.set_defaults(func=_cmd_mcp)
+
+    i = sub.add_parser("install", help="download the browser now rather than on first use")
+    i.add_argument(
+        "--with-deps", action="store_true", help="also install system libraries (Linux, needs root)"
+    )
+    i.add_argument("--camoufox", action="store_true", help="also fetch Camoufox (Firefox)")
+    i.set_defaults(func=_cmd_install)
 
     pr = sub.add_parser("profiles", help="list saved profiles, or delete one")
     pr.add_argument("--delete", metavar="NAME")
