@@ -17,7 +17,7 @@ Built on [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python)
 you get an ordinary Playwright `BrowserContext` back. Works with any proxy that
 takes a session id in its username, and with NodeMaven's gateway out of the box.
 
-> Pre-alpha. The API may change before 0.1.
+> Early release: the API may still change between minor versions.
 
 ## Install
 

@@ -4,7 +4,7 @@ from .browser import Browser, NoProxyWarning, launch
 from .geo import Exit, LookupFailed
 from .identity import Identity
 
-__version__ = "0.0.1.dev0"
+__version__ = "0.1.0"
 __all__ = [
     "Browser",
     "Exit",

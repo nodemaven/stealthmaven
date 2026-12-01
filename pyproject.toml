@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stealthmaven"
-version = "0.0.1.dev0"
+version = "0.1.0"
 description = "Stealth Chromium for scraping and AI agents: a real browser whose timezone, language and WebRTC match its proxy exit. Python API, CDP and MCP."
 readme = "README.md"
 license = "MIT"
@@ -24,7 +24,7 @@ keywords = [
     "ai-agents",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
