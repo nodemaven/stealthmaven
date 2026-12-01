@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=77"]  # PEP 639 license fields
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stealthmaven"
+version = "0.0.1.dev0"
+description = "Stealth Chromium for scraping and AI agents: a real browser whose timezone, language and WebRTC match its proxy exit. Python API, CDP and MCP."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "NodeMaven" }]
+keywords = [
+    "antidetect-browser",
+    "stealth-browser",
+    "playwright",
+    "patchright",
+    "chromium",
+    "web-scraping",
+    "proxy",
+    "residential-proxy",
+    "mcp",
+    "ai-agents",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    # Pinned: each patchright release ships a different Chromium, and the
+    # browser build is part of what a site sees.
+    "patchright==1.64.3",
+    # Builds sticky-session usernames for NodeMaven's gateway; stdlib-only.
+    "nodemaven>=0.1.7",
+]
+
+[project.optional-dependencies]
+# Firefox with its own fingerprint, as a second engine (`engine="camoufox"`).
+camoufox = ["camoufox>=0.5.9"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+stealthmaven = "stealthmaven.cli:main"
+
+[project.urls]
+Homepage = "https://nodemaven.com/?utm_source=pypi&utm_medium=project&utm_campaign=stealthmaven"
+Documentation = "https://github.com/nodemaven/stealthmaven#readme"
+Source = "https://github.com/nodemaven/stealthmaven"
+Issues = "https://github.com/nodemaven/stealthmaven/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+stealthmaven = ["assets/*.svg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10

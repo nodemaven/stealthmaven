@@ -1,0 +1,462 @@
+"""Start Chromium through patchright with an identity that matches its exit.
+
+    from stealthmaven import launch
+
+    with launch(country="us") as browser:      # NodeMaven login from the environment
+        page = browser.new_page()               # an ordinary Playwright page
+        page.goto("https://example.com")
+
+`launch()` returns a `Browser`: the patchright `BrowserContext` underneath, with
+the identity it was given and the traffic it used. Anything a `BrowserContext`
+has, a `Browser` has too.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import warnings
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import geo, identity, profiles, useragent
+from . import screen as screens
+from .proxy import ProxySource, new_session_id, pick_source
+from .relay import Relay
+
+#: Switches the identity sets itself, or that replace the browser's own list
+#: rather than add to it (Chromium honours only the last `--disable-features`).
+_RESERVED = (
+    "--disable-features",
+    "--enable-features",
+    "--lang=",
+    "--accept-lang",
+    "--force-webrtc-ip-handling-policy",
+    "--proxy-server",
+    "--proxy-bypass-list",
+    "--no-proxy-server",
+    "--proxy-pac-url",
+    "--proxy-auto-detect",
+    "--screen-info",
+    "--user-agent",
+    "--remote-debugging-port",
+    "--remote-debugging-address",
+)
+
+
+class Browser:
+    """A running browser: `context` is the patchright `BrowserContext`. `screen`
+    is the (width, height) stealthmaven gave it, or None for the machine's own."""
+
+    def __init__(self, context, playwright, relay, ident, temp_dir, describe, screen=None) -> None:
+        self.context = context
+        self.identity = ident
+        self.proxy = describe
+        self.screen = screen
+        #: With `cdp_port`, where other tools connect: http://127.0.0.1:<port>, and the
+        #: browser's WebSocket URL. None otherwise.
+        self.cdp_endpoint: str | None = None
+        self.cdp_websocket: str | None = None
+        self._pw = playwright
+        self._relay = relay
+        self._temp = temp_dir
+        self._override = None
+
+    def __getattr__(self, name):
+        return getattr(self.context, name)
+
+    def new_page(self):
+        page = self.context.new_page()
+        if self._override is not None:
+            self._override.install(page)
+        return page
+
+    def _use_override(self, override: dict) -> None:
+        """Client hints for every page: the ones open now, the ones `new_page` makes,
+        and the ones the browser opens itself (popups, target=_blank)."""
+        self._override = useragent.PageOverride(self.context, override)
+        for page in self.context.pages:
+            self._override.install(page)
+        self.context.on("page", self._override.on_page)
+
+    def traffic(self) -> dict:
+        """Bytes through the proxy so far, both ways, and per target host."""
+        if self._relay is None:
+            return {}
+        return {
+            "bytes_up": self._relay.bytes_up,
+            "bytes_down": self._relay.bytes_down,
+            "blocked": self._relay.blocked,
+            "hosts": self._relay.hosts(),
+        }
+
+    def close(self) -> None:
+        try:
+            if self.context is not None:
+                self.context.close()
+        finally:
+            self.context = None
+            try:
+                if self._pw is not None:
+                    self._pw.stop()
+            finally:
+                self._pw = None
+                if self._relay is not None:
+                    self._relay.stop()
+                if self._temp:
+                    shutil.rmtree(self._temp, ignore_errors=True)
+                    self._temp = None
+
+    def __enter__(self) -> Browser:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def check_args(args) -> list[str]:
+    for arg in args:
+        if arg.startswith(_RESERVED):
+            raise ValueError(
+                f"{arg.split('=', 1)[0]} is set by stealthmaven or would replace the "
+                "browser's own list; not accepted"
+            )
+    return list(args)
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+#: NodeMaven blue for the browser's own frame and toolbar (Chrome's "user colour").
+#: Only the person at the window sees it: pages cannot read the browser theme, and
+#: the colour scheme pages see (light/dark) is left to the system.
+THEME_COLOR = 0xFF1153FC
+THEME_VARIANT = 3  # vibrant: the tint still shows on a dark system theme
+
+
+def theme_prefs() -> dict:
+    signed = THEME_COLOR - (1 << 32) if THEME_COLOR >= 1 << 31 else THEME_COLOR
+    return {"browser": {"theme": {"user_color": signed, "color_variant": THEME_VARIANT}}}
+
+
+def seed_prefs(user_data: str, prefs: dict) -> None:
+    """Merge `prefs` into the profile's `Default/Preferences` before Chromium starts."""
+    path = Path(user_data) / "Default" / "Preferences"
+    current = {}
+    if path.exists():
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            current = {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_merge(current, prefs)), encoding="utf-8")
+
+
+def _upstream(source: ProxySource | None, session_id: str) -> dict[str, str] | None:
+    return source.for_session(session_id) if source else None
+
+
+def launch(
+    *,
+    proxy: str | None = None,
+    country: str | None = None,
+    profile: str | None = None,
+    timezone: str | None = None,
+    locale: str | None = None,
+    lookup: bool = True,
+    headless: bool = False,
+    channel: str | None = None,
+    executable_path: str | None = None,
+    args=(),
+    engine: str = "patchright",
+    screen="auto",
+    cdp_port: int | None = None,
+) -> Browser:
+    """Start a browser.
+
+    proxy: a proxy URL, `{session}` where the provider's session id goes. Without
+        it, STEALTHMAVEN_PROXY, then NODEMAVEN_LOGIN / NODEMAVEN_PASSWORD; with
+        none of them, the machine's own address.
+    country: NodeMaven only; another provider takes its country in the URL.
+    profile: keep the browser's profile under this name; without it the profile
+        is temporary and removed on close.
+    timezone, locale: override what the exit says.
+    lookup: ask the exit where it is (on by default). Off, nothing is aligned
+        unless `timezone` and `locale` are given.
+    headless: off by default. A headless browser gets the screen below.
+    engine: "patchright" (Chromium, the default) or "camoufox" (Firefox with its own
+        fingerprint; needs `pip install "stealthmaven[camoufox]"` and
+        `python -m camoufox fetch`). The proxy, the exit lookup and the identity's
+        timezone, languages and place are the same for both.
+    screen: Chromium only. "auto" (default): where a window has no desktop to land
+        on - a server, a Windows service, or `headless=True` - the browser runs
+        headless with a 1920x1080 screen and a taskbar-sized work area, set by
+        Chrome itself; on a desktop the real screen is left alone. `(w, h)` or
+        "WxH" gives that screen always; None never.
+    cdp_port: Chromium only. Also listen for the Chrome DevTools Protocol on
+        127.0.0.1 at this port (0 picks a free one), so another tool can drive the
+        same browser; `browser.cdp_endpoint` says where. Its client decides how
+        visible the automation is: patchright's `connect_over_cdp` keeps it hidden,
+        a stock CDP client may not.
+    """
+    extra = _check_engine(engine, channel, args)
+    size, port, extra = _chromium_options(engine, screen, headless, cdp_port, extra)
+    source = pick_source(proxy, country)
+    if source is None:
+        warnings.warn(DIRECT_WARNING, NoProxyWarning, stacklevel=2)
+    temp_dir = None
+    if profile:
+        prof = profiles.open_or_create(profile, new_session_id, engine)
+        session_id, user_data = prof.session_id, str(prof.user_data)
+    else:
+        session_id = new_session_id()
+        temp_dir = user_data = tempfile.mkdtemp(prefix="stealthmaven-")
+    relay = None
+    try:
+        # A temporary profile with a sticky source may take another exit when the
+        # first one does not answer; a named profile keeps the exit it was made on.
+        retries = LOOKUP_ATTEMPTS if (lookup and not profile and source and source.sticky) else 1
+        relay, browser_proxy, found = _open_exit(source, session_id, lookup, retries)
+        ident = identity.build(found, timezone=timezone, locale=locale)
+        if engine == "camoufox":
+            context, pw = _start_camoufox(
+                user_data, browser_proxy, ident, headless, executable_path
+            )
+        else:
+            seed_prefs(user_data, _merge(ident.prefs(), theme_prefs()))
+            context, pw, override = _start(
+                user_data, browser_proxy, ident, extra, headless, channel, executable_path, size
+            )
+    except BaseException:
+        if relay is not None:
+            relay.stop()
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    describe = source.describe() if source else "direct"
+    browser = Browser(context, pw, relay, ident, temp_dir, describe, size)
+    if engine != "camoufox" and override:
+        browser._use_override(override)
+    if port:
+        _attach_cdp(browser, port)
+    return browser
+
+
+def _chromium_options(engine, screen, headless, cdp_port, extra):
+    """The screen, the DevTools port and the switches they add; refused for Camoufox."""
+    if engine == "camoufox":
+        if screen not in ("auto", None):
+            raise ValueError("screen applies to the patchright engine only")
+        if cdp_port is not None:
+            raise ValueError("cdp_port applies to the patchright engine only")
+        return None, None, extra
+    size = screens.resolve(screen, headless)
+    if size and any(a.startswith("--window-size") for a in extra):
+        raise ValueError("--window-size is set from screen; pass screen=None to set it")
+    port = None
+    if cdp_port is not None:
+        port = cdp_port or _free_port()
+        extra = extra + [f"--remote-debugging-port={port}"]
+    return size, port, extra
+
+
+def _attach_cdp(browser, port):
+    try:
+        browser.cdp_websocket = _cdp_websocket(port)
+    except BaseException:
+        browser.close()
+        raise
+    browser.cdp_endpoint = f"http://127.0.0.1:{port}"
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _cdp_websocket(port: int, attempts: int = 50) -> str:
+    """The browser's DevTools WebSocket URL, asked of Chrome itself on loopback
+    (http.client, so no system proxy setting can send it elsewhere)."""
+    import http.client
+    import time
+
+    last = None
+    for _ in range(attempts):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/json/version")
+            return json.loads(conn.getresponse().read())["webSocketDebuggerUrl"]
+        except (OSError, ValueError, KeyError) as exc:
+            last = exc
+            time.sleep(0.1)
+        finally:
+            conn.close()
+    raise RuntimeError(f"Chrome did not open its DevTools port {port}: {last}")
+
+
+ENGINES = ("patchright", "camoufox")
+DIRECT_WARNING = (
+    "no proxy configured (no proxy=, STEALTHMAVEN_PROXY or NODEMAVEN_LOGIN): the browser "
+    "uses this machine's own address"
+)
+
+
+class NoProxyWarning(UserWarning):
+    """launch() found no proxy and connects from this machine's own address."""
+
+
+#: Exits tried for a temporary profile before launch() gives up on the lookup.
+LOOKUP_ATTEMPTS = 3
+
+
+def _open_exit(source, session_id, lookup, attempts):
+    """The relay, the browser's proxy and the exit's location. An exit the gateway
+    cannot reach fails its lookup; with `attempts` > 1 a new session is tried."""
+    for attempt in range(attempts):
+        upstream = _upstream(source, session_id if attempt == 0 else new_session_id())
+        relay = None
+        if upstream is None or urlsplit(upstream["server"]).scheme == "http":
+            relay = Relay(upstream)
+            browser_proxy = {"server": relay.start()}
+        else:
+            # The relay speaks HTTP to the upstream; anything else goes straight in.
+            browser_proxy = upstream
+        try:
+            return relay, browser_proxy, (_lookup(browser_proxy, relay) if lookup else None)
+        except geo.LookupFailed as exc:
+            refusal = relay.refusal if relay is not None else None
+            if relay is not None:
+                relay.stop()
+            if attempt == attempts - 1:
+                if refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
+                    raise geo.LookupFailed(f"{exc}; the proxy answered: {refusal}") from None
+                raise
+        except BaseException:  # Ctrl+C during the lookup: do not leave the relay running
+            if relay is not None:
+                relay.stop()
+            raise
+    raise AssertionError("unreachable")
+
+
+def _check_engine(engine, channel, args) -> list[str]:
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {', '.join(ENGINES)}, got {engine!r}")
+    if engine == "camoufox" and (channel or args):
+        raise ValueError("channel and args apply to the patchright engine only")
+    return check_args(args)
+
+
+def _lookup(browser_proxy, relay):
+    if relay is None:
+        raise RuntimeError(
+            "the exit can be looked up only through an HTTP proxy; pass "
+            "timezone= and locale= with lookup=False for this one"
+        )
+    return geo.lookup(browser_proxy["server"])
+
+
+def camoufox_config(ident) -> dict:
+    """Camoufox properties for an identity: the same timezone and place as the
+    Chromium engine, and WebRTC candidates that carry the exit's address. Camoufox
+    builds the rest of the fingerprint itself."""
+    config = {}
+    if ident.timezone:
+        config["timezone"] = ident.timezone
+    if ident.geolocation:
+        config["geolocation:latitude"] = ident.geolocation["latitude"]
+        config["geolocation:longitude"] = ident.geolocation["longitude"]
+        config["geolocation:accuracy"] = ident.geolocation["accuracy"]
+    if ident.exit and ident.exit.ip.count(".") == 3:
+        config["webrtc:ipv4"] = ident.exit.ip
+    return config
+
+
+#: Firefox preferences for the Camoufox engine.
+FIREFOX_PREFS = {
+    # Camoufox rewrites the address in a STUN candidate, but the STUN request itself
+    # still leaves this machine directly, where a site's own STUN server sees the real
+    # address. Proxied traffic only, as on Chromium.
+    "media.peerconnection.ice.proxy_only": True,
+    "media.peerconnection.ice.proxy_only_if_behind_proxy": True,
+    # A fresh Firefox profile downloads its media plugins (Widevine from Google's
+    # servers, OpenH264 from Cisco's): 35-50 MiB of proxy traffic per new profile.
+    "media.gmp-manager.updateEnabled": False,
+}
+
+
+def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
+    try:
+        from camoufox.sync_api import NewBrowser
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            'the camoufox engine needs: pip install "stealthmaven[camoufox]", '
+            "then python -m camoufox fetch"
+        ) from exc
+    pw = sync_playwright().start()
+    try:
+        with warnings.catch_warnings():
+            # The place and timezone come from a lookup through this exit, which is
+            # what Camoufox's geoip would do, so its advice to pass geoip does not apply.
+            warnings.filterwarnings("ignore", message=".*geoip.*")
+            context = NewBrowser(
+                pw,
+                persistent_context=True,
+                user_data_dir=user_data,
+                headless=headless,
+                proxy=browser_proxy,
+                config=camoufox_config(ident),
+                locale=ident.languages,
+                executable_path=executable_path,
+                firefox_user_prefs=FIREFOX_PREFS,
+                i_know_what_im_doing=True,
+            )
+    except BaseException:
+        pw.stop()
+        raise
+    return context, pw
+
+
+def _start(user_data, browser_proxy, ident, extra, headless, channel, executable_path, size=None):
+    from patchright.sync_api import sync_playwright
+
+    pw = sync_playwright().start()
+    try:
+        override = None
+        if size:
+            headless = True
+        if headless and not channel and not executable_path:
+            # New headless in the full Chrome binary rather than the separate
+            # headless shell, which is a different, smaller build.
+            executable_path = pw.chromium.executable_path
+        if size:
+            # The switch names the browser without "Headless" everywhere, service
+            # workers included; the browser then puts the real client hints back
+            # on each page (useragent.py says why both).
+            override = useragent.override_for(pw, channel, executable_path, browser_proxy)
+            extra = extra + screens.switches(size) + [f"--user-agent={override['userAgent']}"]
+        context = pw.chromium.launch_persistent_context(
+            user_data_dir=user_data,
+            headless=headless,
+            channel=channel,
+            executable_path=executable_path,
+            proxy=browser_proxy,
+            no_viewport=True,
+            timezone_id=ident.timezone,
+            geolocation=ident.geolocation,
+            args=ident.launch_args() + extra,
+        )
+    except BaseException:
+        pw.stop()
+        raise
+    return context, pw, override
