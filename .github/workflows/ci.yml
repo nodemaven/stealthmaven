@@ -36,7 +36,13 @@ jobs:
           python -m ruff format --check .
       # Offline: every browser test drives a page on 127.0.0.1, and nothing here
       # needs a proxy, a login or a live site. The Camoufox test skips without it.
-      - name: Test
+      # Linux runners have no display: the tests that open a window run on Xvfb,
+      # which is also where screen="auto" has to see no desktop.
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest -q
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
         run: python -m pytest -q
 
   package:

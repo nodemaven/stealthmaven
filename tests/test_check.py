@@ -137,6 +137,8 @@ def test_each_local_defect_fails_its_row():
     assert _rows(short)["client hints"].status == check.FAIL
     empty = _contexts(worker={"ua": _UA, "hints": {"platformVersion": "", "fullVersionList": []}})
     assert _rows(empty)["client hints"].status == check.FAIL
+    assert check.platform_version_ok("", "Linux") and not check.platform_version_ok("", "Windows")
+    assert not check.platform_version_ok("10.0", "Windows")
     assert _rows(_contexts(), "en-US,en;q=0.9")["accept-language"].status == check.FAIL
     assert _rows(_contexts(bare=[_bare("10.0.0.5")]))["webrtc policy"].status == check.FAIL
     assert _rows(_contexts(sw=None))["workers"].status == check.UNKNOWN

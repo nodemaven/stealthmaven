@@ -109,6 +109,12 @@ class Relay:
             open_now = list(self._live)
             self._live.clear()
         for sock in open_now:
+            # shutdown() first: on Linux close() alone does not wake a thread blocked
+            # in recv() on the socket, and the peer is never told.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             _close(sock)
 
     def __enter__(self) -> Relay:

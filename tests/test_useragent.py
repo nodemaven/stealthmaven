@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from stealthmaven import launch, useragent
+from stealthmaven import check, launch, useragent
 
 PAGE = b"""<!doctype html><title>t</title><script>
 window.res = {};
@@ -90,7 +90,8 @@ def _assert_clean(res, where):
     assert res["sw"] and "Headless" not in res["sw"]["ua"], where
     for scope in (res["he"], res["worker"]["he"]):
         version = scope["platformVersion"]
-        assert version and version.count(".") == 2, (where, version)  # "10.0.0", never "10.0"
+        # "10.0.0", never "10.0"; Chrome on Linux sends an empty string.
+        assert check.platform_version_ok(version, scope.get("platform")), (where, version)
         assert scope["fullVersionList"], where
     assert "q=" not in ",".join(res["langs"]), where
 
@@ -159,8 +160,6 @@ def refusing_proxy():
 def test_behind_a_proxy_the_local_pages_still_work(refusing_proxy, clean_env):
     """The browser sends 127.0.0.1 through its proxy; the relay keeps it local, so the
     client-hint read and check's local page work behind any proxy."""
-    from stealthmaven import check
-
     try:
         browser = launch(proxy=refusing_proxy, lookup=False, timezone="Europe/Berlin",
                          locale="de-DE", screen=(1920, 1080))  # fmt: skip

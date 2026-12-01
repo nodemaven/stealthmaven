@@ -198,9 +198,12 @@ def header_languages(header: str) -> list[str]:
     return [part.split(";")[0].strip() for part in header.split(",") if part.strip()]
 
 
-def platform_version_ok(version) -> bool:
-    """A real Chrome sends three numbers: "10.0.0" on Windows 10, a kernel or macOS
-    version elsewhere; "10.0" or nothing is a value only an override produces."""
+def platform_version_ok(version, platform=None) -> bool:
+    """Chrome on Windows and macOS sends three numbers ("10.0.0" on Windows 10);
+    "10.0" or nothing there is a value only an override produces. Chrome on Linux
+    sends an empty string."""
+    if platform == "Linux" and (version or "") == "":
+        return True
     return bool(re.fullmatch(r"\d+\.\d+\.\d+", version or ""))
 
 
@@ -220,7 +223,7 @@ def judge_contexts(seen: dict, accept_language: str | None) -> list[Result]:
     hints = [h for h in (seen.get("hints"), (worker or {}).get("hints")) if h]
     if hints:
         bad = [h.get("platformVersion") for h in hints
-               if not platform_version_ok(h.get("platformVersion"))]  # fmt: skip
+               if not platform_version_ok(h.get("platformVersion"), h.get("platform"))]  # fmt: skip
         empty = any(not h.get("fullVersionList") for h in hints)
         if bad or empty:
             detail = [f"platformVersion {bad[0]!r}"] if bad else []
