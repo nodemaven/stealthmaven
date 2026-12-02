@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="672" height="572" viewBox="0 0 672 572" role="img" aria-label="stealthmaven check: timezone, languages and WebRTC match a German proxy exit, the screen is a full desktop, and public bot detectors read the browser as a human">
+<style>
+text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:13px;white-space:pre}
+@keyframes k0{0%,2.89%{opacity:0}4.05%,99.5%{opacity:1}100%{opacity:0}}.l0{opacity:0;animation:k0 17.3s linear infinite}
+@keyframes k1{0%,9.68%{opacity:0}10.84%,99.5%{opacity:1}100%{opacity:0}}.l1{opacity:0;animation:k1 17.3s linear infinite}
+@keyframes k2{0%,16.62%{opacity:0}17.78%,99.5%{opacity:1}100%{opacity:0}}.l2{opacity:0;animation:k2 17.3s linear infinite}
+@keyframes k3{0%,16.62%{opacity:0}17.78%,99.5%{opacity:1}100%{opacity:0}}.l3{opacity:0;animation:k3 17.3s linear infinite}
+@keyframes k4{0%,18.21%{opacity:0}19.37%,99.5%{opacity:1}100%{opacity:0}}.l4{opacity:0;animation:k4 17.3s linear infinite}
+@keyframes k5{0%,21.20%{opacity:0}22.36%,99.5%{opacity:1}100%{opacity:0}}.l5{opacity:0;animation:k5 17.3s linear infinite}
+@keyframes k6{0%,29.81%{opacity:0}30.96%,99.5%{opacity:1}100%{opacity:0}}.l6{opacity:0;animation:k6 17.3s linear infinite}
+@keyframes k7{0%,39.68%{opacity:0}40.84%,99.5%{opacity:1}100%{opacity:0}}.l7{opacity:0;animation:k7 17.3s linear infinite}
+@keyframes k8{0%,54.91%{opacity:0}56.06%,99.5%{opacity:1}100%{opacity:0}}.l8{opacity:0;animation:k8 17.3s linear infinite}
+@keyframes k9{0%,60.69%{opacity:0}61.84%,99.5%{opacity:1}100%{opacity:0}}.l9{opacity:0;animation:k9 17.3s linear infinite}
+@keyframes k10{0%,61.38%{opacity:0}62.54%,99.5%{opacity:1}100%{opacity:0}}.l10{opacity:0;animation:k10 17.3s linear infinite}
+@keyframes k11{0%,62.07%{opacity:0}63.23%,99.5%{opacity:1}100%{opacity:0}}.l11{opacity:0;animation:k11 17.3s linear infinite}
+@keyframes k12{0%,62.77%{opacity:0}63.92%,99.5%{opacity:1}100%{opacity:0}}.l12{opacity:0;animation:k12 17.3s linear infinite}
+@keyframes k13{0%,63.46%{opacity:0}64.62%,99.5%{opacity:1}100%{opacity:0}}.l13{opacity:0;animation:k13 17.3s linear infinite}
+@keyframes k14{0%,64.16%{opacity:0}65.31%,99.5%{opacity:1}100%{opacity:0}}.l14{opacity:0;animation:k14 17.3s linear infinite}
+@keyframes k15{0%,64.85%{opacity:0}66.01%,99.5%{opacity:1}100%{opacity:0}}.l15{opacity:0;animation:k15 17.3s linear infinite}
+@keyframes k16{0%,65.54%{opacity:0}66.70%,99.5%{opacity:1}100%{opacity:0}}.l16{opacity:0;animation:k16 17.3s linear infinite}
+@keyframes k17{0%,66.24%{opacity:0}67.39%,99.5%{opacity:1}100%{opacity:0}}.l17{opacity:0;animation:k17 17.3s linear infinite}
+@keyframes k18{0%,66.93%{opacity:0}68.09%,99.5%{opacity:1}100%{opacity:0}}.l18{opacity:0;animation:k18 17.3s linear infinite}
+@keyframes k19{0%,67.62%{opacity:0}68.78%,99.5%{opacity:1}100%{opacity:0}}.l19{opacity:0;animation:k19 17.3s linear infinite}
+@keyframes k20{0%,68.32%{opacity:0}69.47%,99.5%{opacity:1}100%{opacity:0}}.l20{opacity:0;animation:k20 17.3s linear infinite}
+@keyframes k21{0%,69.01%{opacity:0}70.17%,99.5%{opacity:1}100%{opacity:0}}.l21{opacity:0;animation:k21 17.3s linear infinite}
+@keyframes k22{0%,69.71%{opacity:0}70.86%,99.5%{opacity:1}100%{opacity:0}}.l22{opacity:0;animation:k22 17.3s linear infinite}
+@keyframes k23{0%,70.40%{opacity:0}71.56%,99.5%{opacity:1}100%{opacity:0}}.l23{opacity:0;animation:k23 17.3s linear infinite}
+@keyframes k24{0%,71.09%{opacity:0}72.25%,99.5%{opacity:1}100%{opacity:0}}.l24{opacity:0;animation:k24 17.3s linear infinite}
+@media (prefers-reduced-motion:reduce){text{animation:none!important;opacity:1!important}}
+</style>
+<rect width="672" height="572" rx="10" fill="#0d1117"/>
+<rect width="672" height="34" rx="10" fill="#161b22"/>
+<rect y="24" width="672" height="10" fill="#161b22"/>
+<circle cx="20" cy="17" r="6" fill="#ff5f56"/><circle cx="40" cy="17" r="6" fill="#ffbd2e"/><circle cx="60" cy="17" r="6" fill="#27c93f"/>
+<text x="336.0" y="22" text-anchor="middle" fill="#8b949e">stealthmaven</text>
+<text class="l0" x="22" y="66" xml:space="preserve" fill="#e6edf3">$ stealthmaven check --country de</text>
+<text class="l1" x="22" y="86" xml:space="preserve" fill="#e6edf3">stealthmaven 0.1.1 by NodeMaven</text>
+<text class="l2" x="22" y="106" xml:space="preserve" fill="#e6edf3">exit: DE, Essen | timezone Europe/Berlin | languages de-DE,de,en-US,en</text>
+<text class="l3" x="22" y="126" xml:space="preserve" fill="#8b949e">  contexts...</text>
+<text class="l4" x="22" y="146" xml:space="preserve" fill="#8b949e">  identity...</text>
+<text class="l5" x="22" y="166" xml:space="preserve" fill="#8b949e">  deviceandbrowserinfo...</text>
+<text class="l6" x="22" y="186" xml:space="preserve" fill="#8b949e">  browserscan...</text>
+<text class="l7" x="22" y="206" xml:space="preserve" fill="#8b949e">  creepjs...</text>
+<text class="l8" x="22" y="226" xml:space="preserve" fill="#8b949e">  sannysoft...</text>
+<text class="l9" x="22" y="246" xml:space="preserve" fill="#c9d1d9">workers                <tspan fill="#3fb950">ok</tspan>       no Headless in page, worker or service worker</text>
+<text class="l10" x="22" y="266" xml:space="preserve" fill="#c9d1d9">client hints           <tspan fill="#3fb950">ok</tspan>       platformVersion 12.0.0, 2 brands</text>
+<text class="l11" x="22" y="286" xml:space="preserve" fill="#c9d1d9">accept-language        <tspan fill="#3fb950">ok</tspan>       header matches navigator.languages</text>
+<text class="l12" x="22" y="306" xml:space="preserve" fill="#c9d1d9">webrtc policy          <tspan fill="#3fb950">ok</tspan>       no candidate outside the proxy</text>
+<text class="l13" x="22" y="326" xml:space="preserve" fill="#c9d1d9">timezone               <tspan fill="#3fb950">ok</tspan>       Europe/Berlin, exit Europe/Berlin</text>
+<text class="l14" x="22" y="346" xml:space="preserve" fill="#c9d1d9">languages              <tspan fill="#3fb950">ok</tspan>       de-DE,de,en-US,en</text>
+<text class="l15" x="22" y="366" xml:space="preserve" fill="#c9d1d9">webrtc                 <tspan fill="#3fb950">ok</tspan>       no other address</text>
+<text class="l16" x="22" y="386" xml:space="preserve" fill="#c9d1d9">screen                 <tspan fill="#3fb950">ok</tspan>       1920x1080, work area 1920x1040</text>
+<text class="l17" x="22" y="406" xml:space="preserve" fill="#c9d1d9">user agent             <tspan fill="#3fb950">ok</tspan>       no Headless</text>
+<text class="l18" x="22" y="426" xml:space="preserve" fill="#c9d1d9">deviceandbrowserinfo   <tspan fill="#3fb950">ok</tspan>       human</text>
+<text class="l19" x="22" y="446" xml:space="preserve" fill="#c9d1d9">browserscan            <tspan fill="#3fb950">ok</tspan>       normal</text>
+<text class="l20" x="22" y="466" xml:space="preserve" fill="#c9d1d9">creepjs headless       <tspan fill="#3fb950">ok</tspan>       0%</text>
+<text class="l21" x="22" y="486" xml:space="preserve" fill="#c9d1d9">creepjs like-headless  <tspan fill="#d29922">info</tspan>     25% (a desktop Chrome reads 19-25%)</text>
+<text class="l22" x="22" y="506" xml:space="preserve" fill="#c9d1d9">sannysoft              <tspan fill="#3fb950">ok</tspan>       58 rows, none failed</text>
+<text class="l24" x="22" y="546" xml:space="preserve" fill="#3fb950">13 ok</text>
+</svg>
