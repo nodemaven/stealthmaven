@@ -16,6 +16,7 @@ browser was given may describe an exit that is no longer the one in use.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Protocol
@@ -27,6 +28,10 @@ _SCHEMES = ("http", "https", "socks5")
 #: Starts every session id sent to NodeMaven's gateway, so NodeMaven can tell this
 #: browser's traffic from other traffic on the same account. Nothing else is sent.
 NODEMAVEN_SESSION_TAG = "stealthmaven"
+#: The same for a browser driven by `stealthmaven mcp`.
+NODEMAVEN_MCP_SESSION_TAG = "stealthmavenmcp"
+#: The gateway splits its username on hyphens, so a tag is letters and digits only.
+_TAG = re.compile(r"[a-z0-9]{1,24}")
 
 
 class ProxySource(Protocol):
@@ -108,8 +113,13 @@ class NodeMavenSource:
 
     sticky = True
 
-    def __init__(self, country: str | None = None, **params: str) -> None:
+    def __init__(
+        self, country: str | None = None, *, session_tag: str = NODEMAVEN_SESSION_TAG, **params: str
+    ) -> None:
         from nodemaven import Proxy
+
+        if not _TAG.fullmatch(session_tag):
+            raise ValueError("session_tag: lowercase letters and digits, at most 24")
 
         login = os.environ.get("NODEMAVEN_LOGIN")
         password = os.environ.get("NODEMAVEN_PASSWORD")
@@ -124,18 +134,24 @@ class NodeMavenSource:
             params["country"] = country
         self._proxy = Proxy(login=login, password=password, **params)
         self._params = params
+        self._tag = session_tag
 
     def for_session(self, session_id: str) -> dict[str, str]:
-        return self._proxy.session(NODEMAVEN_SESSION_TAG + session_id).playwright()
+        return self._proxy.session(self._tag + session_id).playwright()
 
     def describe(self) -> str:
         shown = ", ".join(f"{k}={v}" for k, v in sorted(self._params.items())) or "any country"
         return f"NodeMaven gateway ({shown}, sticky)"
 
 
-def pick_source(proxy: str | None = None, country: str | None = None) -> ProxySource | None:
+def pick_source(
+    proxy: str | None = None,
+    country: str | None = None,
+    session_tag: str = NODEMAVEN_SESSION_TAG,
+) -> ProxySource | None:
     """The proxy a browser uses: an explicit URL, then STEALTHMAVEN_PROXY, then a
-    NodeMaven login from the environment. None means the machine's own address."""
+    NodeMaven login from the environment. None means the machine's own address.
+    `session_tag` starts NodeMaven session ids; other providers ignore it."""
     url = proxy or os.environ.get("STEALTHMAVEN_PROXY")
     if url:
         if country:
@@ -145,7 +161,8 @@ def pick_source(proxy: str | None = None, country: str | None = None) -> ProxySo
             )
         return ProxyTemplate(url)
     if os.environ.get("NODEMAVEN_LOGIN") or os.environ.get("NODEMAVEN_PASSWORD"):
-        return NodeMavenSource(country=country)  # refuses when only one of the two is set
+        # refuses when only one of the two is set
+        return NodeMavenSource(country=country, session_tag=session_tag)
     if country:
         raise RuntimeError(
             "country needs a proxy: set NODEMAVEN_LOGIN and NODEMAVEN_PASSWORD, or pass a proxy URL"
