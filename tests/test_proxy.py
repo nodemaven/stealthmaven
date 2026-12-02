@@ -95,6 +95,8 @@ def test_nodemaven_session_ids_carry_the_tag(fake_nodemaven):
 def test_a_session_tag_the_gateway_could_split_is_refused(fake_nodemaven, tag):
     with pytest.raises(ValueError, match="session_tag"):
         NodeMavenSource(session_tag=tag)
+    with pytest.raises(ValueError, match="session_tag"):
+        pick_source("http://u-{session}:p@gate.example.com:7000", session_tag=tag)
 
 
 def test_the_mcp_server_tags_its_sessions(monkeypatch):

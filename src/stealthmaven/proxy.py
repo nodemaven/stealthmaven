@@ -157,6 +157,7 @@ def pick_source(
     """The proxy a browser uses: an explicit URL, then STEALTHMAVEN_PROXY, then a
     NodeMaven login from the environment. None means the machine's own address.
     `session_tag` starts NodeMaven session ids; other providers ignore it."""
+    check_session_tag(session_tag)
     url = proxy or os.environ.get("STEALTHMAVEN_PROXY")
     if url:
         if country:
