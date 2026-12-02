@@ -86,12 +86,14 @@ class HttpTransport:
         if not messages or not all(isinstance(m, dict) for m in messages):
             return 400, {}, _rpc_error("invalid request", -32600)
         initializing = any(m.get("method") == "initialize" for m in messages)
+        # The version is negotiated in initialize's body: a client may send a newer
+        # header with it and settle on the version the server answers. Anything else
+        # in the request is spoken in the negotiated version, so an unknown one is an
+        # error there - a batch that carries initialize with other messages included.
+        only_initialize = all(m.get("method") == "initialize" for m in messages)
+        if not only_initialize and version and version not in SUPPORTED_VERSIONS:
+            return 400, {}, _rpc_error(f"unsupported MCP-Protocol-Version {version}")
         if not initializing:
-            # The version is negotiated in initialize's body: a client may send a newer
-            # header with it and settle on the version the server answers. After that,
-            # the header names the negotiated version, so an unknown one is an error.
-            if version and version not in SUPPORTED_VERSIONS:
-                return 400, {}, _rpc_error(f"unsupported MCP-Protocol-Version {version}")
             if session is None:
                 return 400, {}, _rpc_error("missing Mcp-Session-Id; send initialize first")
             if session != self.session_id:  # ended or never issued: the client re-initializes
