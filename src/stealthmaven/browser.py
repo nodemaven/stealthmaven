@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from . import geo, identity, install, profiles, useragent
 from . import screen as screens
-from .proxy import ProxySource, new_session_id, pick_source
+from .proxy import NODEMAVEN_SESSION_TAG, ProxySource, new_session_id, pick_source
 from .relay import Relay
 
 #: Switches the identity sets itself, or that replace the browser's own list
@@ -178,6 +178,7 @@ def launch(
     engine: str = "patchright",
     screen="auto",
     cdp_port: int | None = None,
+    session_tag: str = NODEMAVEN_SESSION_TAG,
 ) -> Browser:
     """Start a browser.
 
@@ -205,16 +206,22 @@ def launch(
         same browser; `browser.cdp_endpoint` says where. Its client decides how
         visible the automation is: patchright's `connect_over_cdp` keeps it hidden,
         a stock CDP client may not.
+    session_tag: NodeMaven only: what every gateway session id starts with, so the
+        account's traffic shows what made it: lowercase letters and digits, at most
+        24 (ValueError otherwise). A named profile keeps the tag it was made with.
     """
     extra = _check_engine(engine, channel, args)
     size, port, extra = _chromium_options(engine, screen, headless, cdp_port, extra)
-    source = pick_source(proxy, country)
+    source = pick_source(proxy, country, session_tag)
     if source is None:
         warnings.warn(DIRECT_WARNING, NoProxyWarning, stacklevel=2)
     temp_dir = None
     if profile:
-        prof = profiles.open_or_create(profile, new_session_id, engine)
+        prof = profiles.open_or_create(profile, new_session_id, engine, session_tag)
         session_id, user_data = prof.session_id, str(prof.user_data)
+        if source is not None and prof.session_tag != session_tag:
+            # The tag is part of the gateway username: the profile's own keeps its exit.
+            source = pick_source(proxy, country, prof.session_tag)
     else:
         session_id = new_session_id()
         temp_dir = user_data = tempfile.mkdtemp(prefix="stealthmaven-")

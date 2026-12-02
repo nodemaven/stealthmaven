@@ -87,6 +87,36 @@ def fake_nodemaven(monkeypatch):
 def test_nodemaven_session_ids_carry_the_tag(fake_nodemaven):
     NodeMavenSource(country="us").for_session("0a1b2c3d4e5f")
     assert _FakeNodeMavenProxy.sessions[-1] == "stealthmaven0a1b2c3d4e5f"
+    pick_source(country="us", session_tag="stealthmavenmcp").for_session("0a1b2c3d4e5f")
+    assert _FakeNodeMavenProxy.sessions[-1] == "stealthmavenmcp0a1b2c3d4e5f"
+
+
+@pytest.mark.parametrize("tag", ["", "stealth-maven", "Stealthmaven", "x" * 25])
+def test_a_session_tag_the_gateway_could_split_is_refused(fake_nodemaven, tag):
+    with pytest.raises(ValueError, match="session_tag"):
+        NodeMavenSource(session_tag=tag)
+    with pytest.raises(ValueError, match="session_tag"):
+        pick_source("http://u-{session}:p@gate.example.com:7000", session_tag=tag)
+
+
+def test_the_mcp_server_tags_its_sessions(monkeypatch):
+    import stealthmaven.mcp as mcp
+    from stealthmaven import cli
+
+    seen = {}
+
+    class _Server:
+        def __init__(self, session, **kwargs):
+            seen.update(session)
+
+        def serve(self):
+            pass
+
+    monkeypatch.setattr(mcp, "Session", dict)
+    monkeypatch.setattr(mcp, "McpServer", _Server)
+    monkeypatch.setattr(mcp, "claim_stdout", lambda: None)
+    assert cli.main(["mcp"]) == 0
+    assert seen["session_tag"] == "stealthmavenmcp"
 
 
 def test_nodemaven_needs_both_credentials(monkeypatch, fake_nodemaven):

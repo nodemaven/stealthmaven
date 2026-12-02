@@ -64,8 +64,9 @@ launch(proxy="http://user-session-{session}:pass@gate.example.com:7000")
 Characters such as `#`, `/`, `?` or `@` in the password must be percent-encoded.
 With no proxy configured at all, the browser uses this machine's own address and
 `launch()` says so with a `NoProxyWarning`.
-NodeMaven session ids start with `stealthmaven`, so the traffic can be told
-apart on the account.
+NodeMaven session ids start with `stealthmaven` (`stealthmavenmcp` for the
+browser `stealthmaven mcp` drives), so the traffic can be told apart on the
+account.
 
 Before the browser starts, stealthmaven asks the exit where it is (ipinfo.io,
 through the proxy; `IPINFO_TOKEN` is sent if set), then sets:

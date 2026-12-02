@@ -9,7 +9,7 @@ import sys
 from . import __version__, brand, geo, profiles
 from .browser import launch
 from .identity import build
-from .proxy import new_session_id, pick_source
+from .proxy import NODEMAVEN_MCP_SESSION_TAG, new_session_id, pick_source
 from .relay import Relay
 
 
@@ -163,6 +163,7 @@ def _cmd_mcp(a) -> int:
         "channel": a.channel,
         "engine": a.engine,
         "screen": _screen(a.screen),
+        "session_tag": NODEMAVEN_MCP_SESSION_TAG,
     }
     if not a.http:
         from .mcp import claim_stdout
