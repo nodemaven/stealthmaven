@@ -137,6 +137,8 @@ def test_a_newer_client_negotiates_down_on_initialize(endpoint):
     assert (
         _request(endpoint, "POST", listing, {**negotiated, "MCP-Protocol-Version": newer})[0] == 400
     )
+    # So must a batch that carries initialize together with anything else.
+    assert _request(endpoint, "POST", [init, listing], {"MCP-Protocol-Version": newer})[0] == 400
 
 
 def test_who_may_connect_over_http(endpoint):
