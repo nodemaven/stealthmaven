@@ -122,6 +122,25 @@ def test_the_protocol_over_http(endpoint):
     assert _request(endpoint, "POST", listing, {"Mcp-Session-Id": sid})[0] == 404
 
 
+def test_a_newer_client_negotiates_down_on_initialize(endpoint):
+    # A client on a newer spec sends its version in the header and the body of
+    # initialize; the server answers with a version it knows instead of refusing.
+    newer = "2099-01-01"
+    init = {**INIT, "params": {**INIT["params"], "protocolVersion": newer}}
+    status, headers, body = _request(endpoint, "POST", init, {"MCP-Protocol-Version": newer})
+    assert status == 200 and body["result"]["protocolVersion"] == "2025-06-18"
+    sid = headers["Mcp-Session-Id"]
+    listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    negotiated = {"Mcp-Session-Id": sid, "MCP-Protocol-Version": "2025-06-18"}
+    assert _request(endpoint, "POST", listing, negotiated)[0] == 200
+    # After initialize the header must name a version the server knows.
+    assert (
+        _request(endpoint, "POST", listing, {**negotiated, "MCP-Protocol-Version": newer})[0] == 400
+    )
+    # So must a batch that carries initialize together with anything else.
+    assert _request(endpoint, "POST", [init, listing], {"MCP-Protocol-Version": newer})[0] == 400
+
+
 def test_who_may_connect_over_http(endpoint):
     assert _request(endpoint, "POST", INIT, token=None)[0] == 401
     assert _request(endpoint, "POST", INIT, {"Origin": "https://evil.example"})[0] == 403
