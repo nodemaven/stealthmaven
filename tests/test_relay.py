@@ -163,17 +163,32 @@ def test_a_refusal_with_bare_line_feeds_is_recognised(echo):
     assert relay.refusal == "HTTP/1.1 407 Proxy Authentication Required"
 
 
-def test_optimization_guide_is_refused_locally(upstream):
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "optimizationguide-pa.googleapis.com:443",
+        "update.googleapis.com:443",  # the component updater's check
+        "dl.google.com:443",
+        "edgedl.me.gvt1.com:443",
+    ],
+)
+def test_chrome_background_fetches_are_refused_locally(upstream, authority):
     port, seen = upstream
     relay = Relay({"server": f"http://127.0.0.1:{port}"})
     address = relay.start()
     try:
-        head, _ = _tunnel(address, "optimizationguide-pa.googleapis.com:443")
+        head, _ = _tunnel(address, authority)
     finally:
         relay.stop()
     assert head.startswith("HTTP/1.1 403")
     assert relay.blocked == 1
     assert seen == []  # nothing reached the upstream
+
+
+@pytest.mark.parametrize("host", ["www.google.com", "accounts.google.com", "fonts.googleapis.com"])
+def test_hosts_that_pages_use_are_not_refused(host):
+    # Chrome reaches these on its own too, but so do pages: search, sign-in, fonts.
+    assert not Relay(None).is_blocked(host)
 
 
 def test_direct_mode_counts_without_an_upstream(echo):

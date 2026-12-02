@@ -95,12 +95,13 @@ the exit's address. It gets past more commercial anti-bot services than Chromium
 on patchright - Kasada among them - so use it where the default engine is
 refused.
 
-The proxy is reached through a local relay that counts traffic
-(`browser.traffic()`) and refuses Chrome's own background downloads, which
-would otherwise be billed as proxy traffic. The relay, like the CDP port below,
-listens on 127.0.0.1 without a password: other programs on this machine can use
-it while the browser runs. A lookup needs an `http://` proxy; with `https://` or
-`socks5://` pass `lookup=False` with `timezone=` and `locale=`.
+An `http://` proxy is reached through a local relay that counts traffic
+(`browser.traffic()`) and refuses Chrome's own update checks and background
+downloads, which would otherwise be billed as proxy traffic. The relay, like
+the CDP port below, listens on 127.0.0.1 without a password: other programs on
+this machine can use it while the browser runs. An `https://` or `socks5://`
+proxy goes to the browser directly, so it gets neither the counting nor the
+refusals, and no lookup: pass `lookup=False` with `timezone=` and `locale=`.
 
 ## Command line
 
