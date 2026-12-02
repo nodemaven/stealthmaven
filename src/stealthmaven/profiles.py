@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .proxy import NODEMAVEN_SESSION_TAG
+
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -41,6 +43,10 @@ class Profile:
     session_id: str
     created: float
     engine: str = "patchright"
+    #: The NodeMaven session tag the profile was made with. It is part of the
+    #: gateway username, so keeping it keeps the profile's exit; profiles saved
+    #: before tags varied used the plain one.
+    session_tag: str = NODEMAVEN_SESSION_TAG
 
     @property
     def user_data(self) -> Path:
@@ -53,6 +59,7 @@ class Profile:
             "session_id": self.session_id,
             "created": self.created,
             "engine": self.engine,
+            "session_tag": self.session_tag,
         }
         (self.path / "profile.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
@@ -65,8 +72,11 @@ def _check(name: str) -> None:
         )
 
 
-def open_or_create(name: str, new_session_id, engine: str = "patchright") -> Profile:
-    """A profile belongs to one engine: a Chromium profile directory is not a Firefox one."""
+def open_or_create(
+    name: str, new_session_id, engine: str = "patchright", session_tag: str = NODEMAVEN_SESSION_TAG
+) -> Profile:
+    """A profile belongs to one engine: a Chromium profile directory is not a Firefox one.
+    A new profile keeps `session_tag`; an existing one keeps the tag it was made with."""
     _check(name)
     path = home() / "profiles" / name
     meta_file = path / "profile.json"
@@ -75,8 +85,15 @@ def open_or_create(name: str, new_session_id, engine: str = "patchright") -> Pro
         made_by = meta.get("engine", "patchright")
         if made_by != engine:
             raise ValueError(f"profile {name} was made by the {made_by} engine, not {engine}")
-        return Profile(name, path, meta["session_id"], meta.get("created", 0.0), made_by)
-    profile = Profile(name, path, new_session_id(), time.time(), engine)
+        return Profile(
+            name,
+            path,
+            meta["session_id"],
+            meta.get("created", 0.0),
+            made_by,
+            meta.get("session_tag", NODEMAVEN_SESSION_TAG),
+        )
+    profile = Profile(name, path, new_session_id(), time.time(), engine, session_tag)
     profile.save()
     return profile
 
@@ -93,6 +110,7 @@ def list_profiles() -> list[Profile]:
                 meta["session_id"],
                 meta.get("created", 0.0),
                 meta.get("engine", "patchright"),
+                meta.get("session_tag", NODEMAVEN_SESSION_TAG),
             )
         )
     return found
