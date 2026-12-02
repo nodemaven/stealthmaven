@@ -103,6 +103,12 @@ class ProxyTemplate:
         return f"{parts.scheme}://{_netloc(parts.hostname, parts.port)} ({kind})"
 
 
+def check_session_tag(tag: str) -> None:
+    """Raise ValueError unless `tag` can start a NodeMaven session id."""
+    if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+        raise ValueError("session_tag: lowercase letters and digits, at most 24")
+
+
 class NodeMavenSource:
     """NodeMaven's gateway, built by the `nodemaven` SDK.
 
@@ -118,8 +124,7 @@ class NodeMavenSource:
     ) -> None:
         from nodemaven import Proxy
 
-        if not _TAG.fullmatch(session_tag):
-            raise ValueError("session_tag: lowercase letters and digits, at most 24")
+        check_session_tag(session_tag)
 
         login = os.environ.get("NODEMAVEN_LOGIN")
         password = os.environ.get("NODEMAVEN_PASSWORD")

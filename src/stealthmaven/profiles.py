@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .proxy import NODEMAVEN_SESSION_TAG
+from .proxy import NODEMAVEN_SESSION_TAG, check_session_tag
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
@@ -93,6 +93,7 @@ def open_or_create(
             made_by,
             meta.get("session_tag", NODEMAVEN_SESSION_TAG),
         )
+    check_session_tag(session_tag)  # it is saved, so a bad one would break every later launch
     profile = Profile(name, path, new_session_id(), time.time(), engine, session_tag)
     profile.save()
     return profile

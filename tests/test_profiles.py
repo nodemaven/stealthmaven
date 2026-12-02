@@ -34,6 +34,12 @@ def test_a_profile_saved_before_tags_keeps_the_plain_one(home):
     assert (opened.session_id, opened.session_tag) == ("aaa111", "stealthmaven")
 
 
+def test_a_bad_tag_is_not_saved(home):
+    with pytest.raises(ValueError, match="session_tag"):
+        profiles.open_or_create("shop-4", lambda: "aaa111", session_tag="bad-tag")
+    assert not (home / "profiles" / "shop-4").exists()
+
+
 def test_launch_uses_the_profiles_own_tag(monkeypatch):
     from stealthmaven import browser
 
