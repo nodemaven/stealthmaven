@@ -18,7 +18,8 @@ builds, which is base64 and not encryption.
 A few hosts are refused locally, because no page needs them and every byte
 they fetch is billed proxy traffic: Chrome's Optimization Guide and its
 component updater, which a fresh profile otherwise uses to download models and
-data files of its own.
+data files of its own. The updater is stopped at its check: refused on its
+download hosts, it falls back to a mirror on www.google.com, which pages need.
 """
 
 from __future__ import annotations
@@ -39,8 +40,11 @@ MAX_HEAD_BYTES = 65536
 VENDOR_FETCH = frozenset(
     {
         "optimizationguide-pa.googleapis.com",
-        # Chrome's component updater: downloads for a fresh profile (a ~9 MB
-        # certificate revocation list, models) come from these.
+        # Chrome's component updater. Its check (update2/json) names the files
+        # to download; a fresh profile then fetches about 9 MB of them. Refused
+        # on the download hosts below, the same files come from
+        # www.google.com/dl/..., which cannot be refused, so the check itself is.
+        "update.googleapis.com",
         "dl.google.com",
         ".gvt1.com",
     }
