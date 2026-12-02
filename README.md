@@ -13,7 +13,7 @@ by <a href="https://nodemaven.com/?utm_source=github&utm_medium=readme&utm_campa
 
 </div>
 
-![stealthmaven check: the browser's timezone, languages, WebRTC and screen match its German proxy exit, and public bot detectors read it as a human](https://raw.githubusercontent.com/nodemaven/stealthmaven/main/docs/demo.svg)
+![stealthmaven check: timezone, languages and WebRTC match a German proxy exit, the screen is a full desktop, and public bot detectors read the browser as a human](https://raw.githubusercontent.com/nodemaven/stealthmaven/main/docs/demo.svg)
 
 *Real output of `stealthmaven check`, sped up.*
 
