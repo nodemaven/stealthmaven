@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stealthmaven"
-version = "0.1.3"
+version = "0.1.4"
 description = "Stealth Chromium for scraping and AI agents: a real browser whose timezone, language and WebRTC match its proxy exit. Python API, CDP and MCP."
 readme = "README.md"
 license = "MIT"
@@ -37,14 +37,15 @@ classifiers = [
 dependencies = [
     # Pinned: each patchright release ships a different Chromium, and the
     # browser build is part of what a site sees.
-    "patchright==1.64.3",
+    "patchright==1.64.4",
     # Builds sticky-session usernames for NodeMaven's gateway; stdlib-only.
     "nodemaven>=0.1.7",
 ]
 
 [project.optional-dependencies]
 # Firefox with its own fingerprint, as a second engine (`engine="camoufox"`).
-camoufox = ["camoufox>=0.5.9"]
+# Capped: each camoufox release pairs a different Firefox build.
+camoufox = ["camoufox>=0.5.9,<0.5.10"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
