@@ -166,17 +166,23 @@ def silent_url():
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(8)
-    held = []
+    srv.settimeout(0.2)  # close() does not wake a blocked accept() on Linux
+    held, stop = [], threading.Event()
 
     def accept():
-        while True:
+        while not stop.is_set():
             try:
                 held.append(srv.accept())
+            except TimeoutError:
+                continue
             except OSError:
                 return
 
-    threading.Thread(target=accept, daemon=True).start()
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
     yield f"http://127.0.0.1:{srv.getsockname()[1]}/"
+    stop.set()
+    thread.join(5)
     srv.close()
     for conn, _ in held:
         conn.close()
@@ -201,5 +207,6 @@ def test_a_page_read_returns_values_and_awaits_promises(page_url, clean_env):
         assert check.evaluate_within(page, check.TEXT) == "ok"
         assert check.evaluate_within(page, "() => null") is None
         assert check.evaluate_within(page, "() => undefined") is None
+        assert check.evaluate_within(page, "() => Infinity") == float("inf")
         slow = "async () => { await new Promise(r => setTimeout(r, 500)); return [1, 'a']; }"
         assert check.evaluate_within(page, slow) == [1, "a"]

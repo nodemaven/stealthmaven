@@ -330,9 +330,9 @@ def evaluate_within(page, fn: str, timeout_ms: int = 30000):
     the driver enforces; the predicate wraps the result so it is always truthy.
     """
     handle = page.wait_for_function(
-        f"async () => JSON.stringify({{v: await ({fn})()}})", timeout=timeout_ms, polling=100
+        f"async () => ({{v: await ({fn})()}})", timeout=timeout_ms, polling=100
     )
-    return json.loads(handle.json_value()).get("v")  # undefined drops the key
+    return handle.json_value().get("v")
 
 
 def _read(page, url: str, settle_ms: int, ready, extra_s: int = 20) -> str:
