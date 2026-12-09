@@ -322,14 +322,27 @@ def _goto(page, url: str) -> None:
     page.goto(url, timeout=60000, wait_until="domcontentloaded")
 
 
+def evaluate_within(page, fn: str, timeout_ms: int = 30000):
+    """`page.evaluate(fn)` that gives up after `timeout_ms`.
+
+    `page.evaluate` has no timeout, and on a page whose document never arrived it waits
+    for an execution context that never comes. `wait_for_function` carries a timeout
+    the driver enforces; the predicate wraps the result so it is always truthy.
+    """
+    handle = page.wait_for_function(
+        f"async () => JSON.stringify({{v: await ({fn})()}})", timeout=timeout_ms, polling=100
+    )
+    return json.loads(handle.json_value()).get("v")  # undefined drops the key
+
+
 def _read(page, url: str, settle_ms: int, ready, extra_s: int = 20) -> str:
     _goto(page, url)
     page.wait_for_timeout(settle_ms)
-    text, waited = page.evaluate(TEXT) or "", 0
+    text, waited = evaluate_within(page, TEXT) or "", 0
     while not ready(text) and waited < extra_s:
         page.wait_for_timeout(2000)
         waited += 2
-        text = page.evaluate(TEXT) or ""
+        text = evaluate_within(page, TEXT) or ""
     return text
 
 
@@ -361,7 +374,7 @@ def _contexts(page) -> list[Result]:
     try:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/", timeout=30000)
         page.wait_for_function("document.documentElement.dataset.res", timeout=30000)
-        seen = json.loads(page.evaluate("document.documentElement.dataset.res"))
+        seen = json.loads(evaluate_within(page, "() => document.documentElement.dataset.res"))
     finally:
         server.shutdown()
     return judge_contexts(seen, handler.seen_language)
@@ -386,7 +399,7 @@ def run(browser, progress=None) -> list[Result]:
 
     def local():
         _goto(page, "https://www.example.com/")
-        return judge_local(page.evaluate(LOCAL), ident)
+        return judge_local(evaluate_within(page, LOCAL), ident)
 
     step("identity", local)
     step(
@@ -410,8 +423,8 @@ def run(browser, progress=None) -> list[Result]:
     def sanny():
         _goto(page, "https://bot.sannysoft.com/")
         page.wait_for_timeout(8000)
-        firefox = "Firefox/" in (page.evaluate("() => navigator.userAgent") or "")
-        return judge_sannysoft(page.evaluate(SANNY), firefox)
+        firefox = "Firefox/" in (evaluate_within(page, "() => navigator.userAgent") or "")
+        return judge_sannysoft(evaluate_within(page, SANNY), firefox)
 
     step("sannysoft", sanny)
     return results

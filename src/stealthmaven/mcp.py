@@ -324,7 +324,9 @@ class McpServer:
         limit = args.get("max_chars", TEXT_CHARS)
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 100:
             raise ToolError("max_chars must be an integer, 100 or more")
-        text = self.session.page.evaluate("() => document.body ? document.body.innerText : ''")
+        from .check import TEXT, evaluate_within
+
+        text = evaluate_within(self.session.page, TEXT) or ""
         return _text(text[:limit])
 
     def _t_screenshot(self, args):

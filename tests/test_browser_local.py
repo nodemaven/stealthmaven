@@ -5,12 +5,14 @@ nothing leaves the machine.
 """
 
 import json
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from stealthmaven import launch, screen
+from stealthmaven import check, launch, screen
 
 PAGE = b"<!doctype html><title>t</title><p>ok</p>"
 
@@ -156,3 +158,48 @@ def test_chromium_keeps_the_nodemaven_theme_in_the_profile(page_url, clean_env, 
 
 def _json_load(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def silent_url():
+    """A server that accepts the connection and never answers."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    held = []
+
+    def accept():
+        while True:
+            try:
+                held.append(srv.accept())
+            except OSError:
+                return
+
+    threading.Thread(target=accept, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.getsockname()[1]}/"
+    srv.close()
+    for conn, _ in held:
+        conn.close()
+
+
+def test_a_page_read_gives_up_on_a_document_that_never_arrived(silent_url, clean_env):
+    # page.evaluate waits forever here: the document never arrives, so no context does.
+    with _launch(screen=None) as browser:
+        page = browser.pages[0] if browser.pages else browser.new_page()
+        with pytest.raises(Exception, match="Timeout"):
+            page.goto(silent_url, timeout=2000, wait_until="domcontentloaded")
+        started = time.monotonic()
+        with pytest.raises(Exception, match="Timeout"):
+            check.evaluate_within(page, check.TEXT, timeout_ms=3000)
+        assert time.monotonic() - started < 15
+
+
+def test_a_page_read_returns_values_and_awaits_promises(page_url, clean_env):
+    with _launch(screen=None) as browser:
+        page = browser.pages[0] if browser.pages else browser.new_page()
+        page.goto(page_url)
+        assert check.evaluate_within(page, check.TEXT) == "ok"
+        assert check.evaluate_within(page, "() => null") is None
+        assert check.evaluate_within(page, "() => undefined") is None
+        slow = "async () => { await new Promise(r => setTimeout(r, 500)); return [1, 'a']; }"
+        assert check.evaluate_within(page, slow) == [1, "a"]
