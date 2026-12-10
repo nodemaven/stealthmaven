@@ -149,6 +149,8 @@ sannysoft              ok      58 rows, none failed
 
 ## AI agents (MCP)
 
+[![stealthmaven MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/nodemaven/stealthmaven/badges/score.svg)](https://glama.ai/mcp/servers/nodemaven/stealthmaven)
+
 `stealthmaven mcp` is a Model Context Protocol server that drives one browser
 with the identity: `open_page`, `snapshot` (the page's accessibility tree with
 element refs), `click`, `type`, `press`, `scroll`, `back`, `extract_text`,
