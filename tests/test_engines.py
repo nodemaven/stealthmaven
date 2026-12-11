@@ -142,6 +142,24 @@ def test_the_last_failure_is_raised_and_one_attempt_means_no_retry(monkeypatch):
     assert len(calls) == 1
 
 
+def test_the_last_failure_carries_what_the_relay_saw(monkeypatch):
+    from stealthmaven import browser
+
+    lookup, _ = _fake_lookup([geo.LookupFailed("dead")] * 2)
+    monkeypatch.setattr(browser.geo, "lookup", lookup)
+    asked = []
+
+    def explain(relay):
+        asked.append(relay)
+        return "the proxy at x:1 sent no answer to CONNECT"
+
+    monkeypatch.setattr(browser, "explain_failure", explain)
+    with pytest.raises(geo.LookupFailed) as err:
+        browser._open_exit(_FakeSource(), "keep", True, 2)
+    assert str(err.value) == "dead; the proxy at x:1 sent no answer to CONNECT"
+    assert len(asked) == 1  # once, after the last attempt: the probe in it can take seconds
+
+
 def test_launch_without_a_proxy_warns_before_anything_starts(monkeypatch):
     from stealthmaven import NoProxyWarning
 

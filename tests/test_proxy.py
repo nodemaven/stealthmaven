@@ -125,6 +125,22 @@ def test_nodemaven_needs_both_credentials(monkeypatch, fake_nodemaven):
         NodeMavenSource()
 
 
+@pytest.mark.parametrize("name", ["NODEMAVEN_LOGIN", "NODEMAVEN_PASSWORD"])
+@pytest.mark.parametrize(
+    "value", ["...", " ... ", "\u2026", "<Proxy Username>", "<proxy password>"]
+)
+def test_a_placeholder_left_from_the_example_is_refused(monkeypatch, fake_nodemaven, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=f"^{name} still holds the placeholder") as err:
+        pick_source(country="us")
+    assert value.strip() not in str(err.value)
+
+
+def test_a_real_looking_value_is_not_taken_for_a_placeholder(monkeypatch, fake_nodemaven):
+    monkeypatch.setenv("NODEMAVEN_PASSWORD", "<p@ss...word>")
+    assert isinstance(pick_source(country="us"), NodeMavenSource)
+
+
 def test_pick_source_order(monkeypatch, fake_nodemaven):
     url = "http://u-{session}:p@gate.example.com:7000"
     assert isinstance(pick_source(url), ProxyTemplate)
