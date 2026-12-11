@@ -136,6 +136,13 @@ def test_a_placeholder_left_from_the_example_is_refused(monkeypatch, fake_nodema
     assert value.strip() not in str(err.value)
 
 
+@pytest.mark.parametrize("name", ["NODEMAVEN_LOGIN", "NODEMAVEN_PASSWORD"])
+def test_a_blank_credential_counts_as_missing(monkeypatch, fake_nodemaven, name):
+    monkeypatch.setenv(name, "  \t ")
+    with pytest.raises(RuntimeError, match="^no NodeMaven proxy login"):
+        pick_source(country="us")
+
+
 def test_a_real_looking_value_is_not_taken_for_a_placeholder(monkeypatch, fake_nodemaven):
     monkeypatch.setenv("NODEMAVEN_PASSWORD", "<p@ss...word>")
     assert isinstance(pick_source(country="us"), NodeMavenSource)

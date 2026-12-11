@@ -379,10 +379,7 @@ def test_a_proxy_that_sends_no_answer_is_named(echo):
 
 
 def test_a_proxy_that_cannot_be_reached_is_named(echo):
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()  # nothing listens on this port now
+    port = _free_port()
     relay = Relay({"server": f"http://127.0.0.1:{port}", "username": "u", "password": "s3cret"})
     address = relay.start()
     try:
@@ -418,8 +415,8 @@ def test_the_vpn_hint_comes_only_when_any_address_connects(monkeypatch, captured
     relay.upstream_error = "the proxy at gate.example.com:8080 sent no answer to CONNECT"
     why = explain_failure(relay)
     assert why.startswith(relay.upstream_error)
-    assert ("VPN or proxy client" in why) is captured
-    assert ("let gate.example.com bypass that client" in why) is captured
+    assert ("accepts connections to any address" in why) is captured
+    assert ("let gate.example.com bypass it" in why) is captured
     assert ports == [8080]  # probed on the proxy's own port
 
 
@@ -438,6 +435,16 @@ def test_nothing_to_explain_when_the_relay_saw_nothing():
     assert explain_failure(Relay({"server": "http://gate.example.com:8080"})) is None
 
 
+def _free_port():
+    """A port nothing listens on. Not a closed listener: on Linux, closing a socket
+    that another thread is blocked in accept() on leaves the port listening."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
 def test_the_probe_reports_an_accepted_connection_and_a_refused_one(monkeypatch):
     server, port = _serve(lambda conn: conn.close())
     monkeypatch.setattr(relay_module, "UNROUTABLE", "127.0.0.1")
@@ -445,7 +452,69 @@ def test_the_probe_reports_an_accepted_connection_and_a_refused_one(monkeypatch)
         assert relay_module.captures_all_connections(port)
     finally:
         server.close()
-    assert not relay_module.captures_all_connections(port, timeout=5)
+    assert not relay_module.captures_all_connections(_free_port(), timeout=5)
+
+
+def test_a_proxy_that_holds_the_connect_is_named_and_stop_ends_it(echo):
+    # The lookup gives up after 15 s, the relay waits 30 s for the proxy: the
+    # explanation has to come from the CONNECT that is still waiting.
+    hung_up = threading.Event()
+
+    def handle(conn):
+        with conn:
+            _read_head(conn)
+            try:
+                conn.recv(1)  # returns when the relay hangs up
+            except OSError:
+                pass
+            hung_up.set()
+
+    server, port = _serve(handle)
+    relay = Relay({"server": f"http://127.0.0.1:{port}", "username": "u", "password": "p"})
+    host, rport = relay.start().removeprefix("http://").split(":")
+    client = socket.create_connection((host, int(rport)), timeout=5)
+    try:
+        client.sendall(f"CONNECT echo.test:{echo} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        deadline = time.monotonic() + 5
+        while relay.pending_upstream() != "answer" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert explain_failure(relay) == (
+            f"the proxy at 127.0.0.1:{port} had not answered CONNECT when the lookup gave up"
+        )
+    finally:
+        relay.stop()
+        client.close()
+    try:
+        assert hung_up.wait(5), "the handshake outlived stop()"
+    finally:
+        server.close()
+    assert relay.upstream_error is None  # stop() hanging up is not the proxy's silence
+
+
+def test_a_proxy_still_being_dialled_is_named(monkeypatch):
+    release = threading.Event()
+
+    def slow_open(self, host, port):
+        release.wait(5)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(Relay, "_open", slow_open)
+    monkeypatch.setattr(relay_module, "captures_all_connections", lambda *a, **k: False)
+    relay = Relay({"server": "http://gate.example.com:8080", "username": "u", "password": "p"})
+    host, rport = relay.start().removeprefix("http://").split(":")
+    client = socket.create_connection((host, int(rport)), timeout=5)
+    try:
+        client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+        deadline = time.monotonic() + 5
+        while relay.pending_upstream() != "connect" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert explain_failure(relay) == (
+            "the proxy at gate.example.com:8080 was still not reachable when the lookup gave up"
+        )
+    finally:
+        release.set()
+        relay.stop()
+        client.close()
 
 
 def test_exit_explains_a_proxy_that_never_answers(monkeypatch, capsys):

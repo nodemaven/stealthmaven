@@ -132,7 +132,7 @@ class NodeMavenSource:
 
         login = os.environ.get("NODEMAVEN_LOGIN")
         password = os.environ.get("NODEMAVEN_PASSWORD")
-        if not login or not password:
+        if not (login and login.strip()) or not (password and password.strip()):
             from .brand import signup
 
             raise RuntimeError(

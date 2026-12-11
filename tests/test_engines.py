@@ -147,17 +147,19 @@ def test_the_last_failure_carries_what_the_relay_saw(monkeypatch):
 
     lookup, _ = _fake_lookup([geo.LookupFailed("dead")] * 2)
     monkeypatch.setattr(browser.geo, "lookup", lookup)
-    asked = []
+    stopped_when_asked = []
 
     def explain(relay):
-        asked.append(relay)
+        stopped_when_asked.append(relay._closing.is_set())
         return "the proxy at x:1 sent no answer to CONNECT"
 
     monkeypatch.setattr(browser, "explain_failure", explain)
     with pytest.raises(geo.LookupFailed) as err:
         browser._open_exit(_FakeSource(), "keep", True, 2)
     assert str(err.value) == "dead; the proxy at x:1 sent no answer to CONNECT"
-    assert len(asked) == 1  # once, after the last attempt: the probe in it can take seconds
+    # Once, after the last attempt (the probe in it can take seconds), and before
+    # stop(), which would end a CONNECT still waiting on the proxy.
+    assert stopped_when_asked == [False]
 
 
 def test_launch_without_a_proxy_warns_before_anything_starts(monkeypatch):

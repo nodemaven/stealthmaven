@@ -236,13 +236,19 @@ not exist yet, in the server's `env`:
 
 - `the proxy answered: HTTP/1.1 407 ...` - the gateway refused the login, the
   password, or a parameter such as the country;
-- `the proxy at <host>:<port> sent no answer to CONNECT` or `could not connect to
-  the proxy` - the request never got an answer from the proxy. When the message
-  goes on to say that a VPN or proxy client on this machine accepts connections
-  to any address, a VPN client in TUN mode is carrying the connection and not
-  delivering it. Let the proxy's host bypass that client: a per-app exclusion for
-  the Python that runs stealthmaven (with `uvx`, uv's own Python, which everything
-  uv runs shares), or a route to the proxy's addresses through your own network.
+- `the proxy answered: HTTP/1.1 402 ...` - the account has no traffic left;
+- `the proxy at <host>:<port> sent no answer to CONNECT`, `had not answered
+  CONNECT`, `was still not reachable` or `could not connect to the proxy` - the
+  request never got an answer from the proxy. When the message goes on to say
+  that something accepts connections to any address, the connection is being
+  captured - by a VPN client in TUN mode on this machine, or a transparent proxy
+  on the network - and not delivered. Let the proxy's host bypass it: a route to
+  the proxy's addresses through your own network, or a per-app exclusion in the
+  VPN client. For the latter, name the Python interpreter that runs stealthmaven:
+  the `python` inside a virtual environment (uvx's included) only starts, or links
+  to, the interpreter the environment was built from - that is the process the
+  VPN client sees, and other tools may share it. `--python <path>` before the
+  package in uvx's arguments gives stealthmaven an interpreter of its own.
 
 ## License
 

@@ -341,10 +341,13 @@ def _open_exit(source, session_id, lookup, attempts):
         try:
             return relay, browser_proxy, (_lookup(browser_proxy, relay) if lookup else None)
         except geo.LookupFailed as exc:
+            last = attempt == attempts - 1
+            # Before stop(), which ends a CONNECT still waiting on the proxy: that wait
+            # is part of the answer. Only once, as the probe in it can take seconds.
+            why = explain_failure(relay) if last else None
             if relay is not None:
                 relay.stop()
-            if attempt == attempts - 1:
-                why = explain_failure(relay)
+            if last:
                 if why:
                     raise geo.LookupFailed(f"{exc}; {why}") from None
                 raise

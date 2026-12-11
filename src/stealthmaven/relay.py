@@ -89,6 +89,10 @@ class Relay:
         #: the proxy's host and port, never its credentials. A proxy that answers
         #: with a status lands in `refusal` instead.
         self.upstream_error: str | None = None
+        #: Connections to the upstream proxy still being opened, and CONNECTs sent to
+        #: it still waiting for an answer.
+        self._dialing = 0
+        self._awaiting = 0
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         #: Client and upstream sockets in use, closed by stop().
@@ -134,6 +138,16 @@ class Relay:
 
     def __exit__(self, *exc) -> None:
         self.stop()
+
+    def pending_upstream(self) -> str | None:
+        """What a connection to the upstream proxy is waiting for right now:
+        "answer" (a CONNECT was sent), "connect" (it is still being opened), or None."""
+        with self._lock:
+            if self._awaiting:
+                return "answer"
+            if self._dialing:
+                return "connect"
+        return None
 
     @property
     def total(self) -> int:
@@ -192,13 +206,25 @@ class Relay:
         return sock
 
     def _open_upstream(self) -> socket.socket:
+        with self._lock:
+            self._dialing += 1
         try:
-            return self._open(*self._upstream_addr)
+            upstream = self._open(*self._upstream_addr)
         except OSError as exc:
-            self.upstream_error = (
-                f"could not connect to the proxy at {self._upstream_name} ({type(exc).__name__})"
-            )
+            if not self._closing.is_set():
+                self.upstream_error = (
+                    f"could not connect to the proxy at {self._upstream_name} "
+                    f"({type(exc).__name__})"
+                )
             raise
+        finally:
+            with self._lock:
+                self._dialing -= 1
+        with self._lock:
+            # From here stop() ends it, handshake included: an authenticated
+            # connection must not outlive the browser waiting for an answer.
+            self._live.add(upstream)
+        return upstream
 
     def _refuse(self, client: socket.socket) -> None:
         with self._lock:
@@ -237,12 +263,18 @@ class Relay:
                     f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
                     f"{self._auth}Proxy-Connection: Keep-Alive\r\n\r\n"
                 ).encode()
+                with self._lock:
+                    self._awaiting += 1
                 try:
-                    upstream.sendall(request)
-                    self._count(up=len(request), host=host)
-                except OSError:
-                    pass  # the read below finds the socket closed and returns nothing
-                reply = _read_head(upstream)
+                    try:
+                        upstream.sendall(request)
+                        self._count(up=len(request), host=host)
+                    except OSError:
+                        pass  # the read below finds the socket closed and returns nothing
+                    reply = _read_head(upstream)
+                finally:
+                    with self._lock:
+                        self._awaiting -= 1
                 self._count(down=len(reply), host=host)
                 if _status(reply) != 200:
                     # Pass the gateway's own answer through: its status is the
@@ -251,10 +283,12 @@ class Relay:
                     self.refusal = _first_line(reply)[:200] or None
                     if reply:
                         client.sendall(reply.encode("latin-1"))
-                    else:
+                    elif not self._closing.is_set():  # stop() hanging up is not the proxy's silence
                         self.upstream_error = (
                             f"the proxy at {self._upstream_name} sent no answer to CONNECT"
                         )
+                    with self._lock:
+                        self._live.discard(upstream)
                     _close(upstream)
                     return
         except OSError:
@@ -379,13 +413,15 @@ UNROUTABLE = "203.0.113.1"
 
 
 def captures_all_connections(port: int, timeout: float = 2.0) -> bool:
-    """Whether something on this machine accepts TCP connections to any address.
+    """Whether something between this machine and the internet accepts TCP
+    connections to any address.
 
     A VPN client that captures traffic on a TUN device and terminates TCP itself
     accepts a connection before it knows whether the far end exists, so a
-    connection to UNROUTABLE succeeds. Every connection to the upstream proxy then
-    goes through that client, and what it does with it decides whether the proxy
-    ever sees it. Opens one connection and sends nothing.
+    connection to UNROUTABLE succeeds; so does a transparent proxy on the network.
+    The probe cannot tell the two apart. Either way every connection to the upstream
+    proxy goes through it, and what it does with it decides whether the proxy ever
+    sees it. Opens one connection and sends nothing.
     """
     try:
         sock = socket.create_connection((UNROUTABLE, port), timeout=timeout)
@@ -398,21 +434,31 @@ def captures_all_connections(port: int, timeout: float = 2.0) -> bool:
 def explain_failure(relay: Relay | None) -> str | None:
     """What the relay saw of its upstream proxy, for the message of a lookup that
     failed through it: the proxy's own refusal, or why no answer came. None when
-    it saw nothing - the failure was then past the proxy."""
+    it saw nothing - the failure was then past the proxy.
+
+    Call it before relay.stop(): the lookup gives up sooner than the relay waits
+    for the proxy, and a CONNECT still waiting is part of the answer."""
     if relay is None:
         return None
     if relay.refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
         return f"the proxy answered: {relay.refusal}"
-    if not relay.upstream_error:
+    reason = relay.upstream_error
+    if not reason:
+        name, waiting = relay._upstream_name, relay.pending_upstream()
+        if waiting == "answer":
+            reason = f"the proxy at {name} had not answered CONNECT when the lookup gave up"
+        elif waiting == "connect":
+            reason = f"the proxy at {name} was still not reachable when the lookup gave up"
+    if not reason:
         return None
     host, port = relay._upstream_addr
-    reason = relay.upstream_error
     # A proxy on this machine is reached over loopback, which no TUN device carries.
     if not is_loopback(host) and captures_all_connections(port):
         reason += (
-            "; a VPN or proxy client on this machine accepts connections to any address "
-            f"(one to {UNROUTABLE}, which nothing on the internet answers, succeeded), so the "
-            f"connection to the proxy went through it: let {host} bypass that client"
+            "; something between this machine and the internet accepts connections to any "
+            f"address (one to {UNROUTABLE}, which nothing on the internet answers, succeeded) - "
+            "a VPN client in TUN mode here, or a transparent proxy on the network - so the "
+            f"connection to the proxy went through it: let {host} bypass it"
         )
     return reason
 
