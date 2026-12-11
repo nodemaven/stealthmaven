@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from stealthmaven.relay import Relay
+import stealthmaven.relay as relay_module
+from stealthmaven.relay import Relay, explain_failure
 
 
 def _serve(handler):
@@ -136,6 +137,7 @@ def test_gateway_refusal_is_passed_through_unchanged(upstream, echo):
     assert head.startswith("HTTP/1.1 407")
     assert relay.failures == 1 and relay.tunnels == 0
     assert relay.refusal == "HTTP/1.1 407 Proxy Authentication Required"
+    assert relay.upstream_error is None  # an answer is a refusal, not a missing answer
 
 
 def test_a_refusal_with_bare_line_feeds_is_recognised(echo):
@@ -349,6 +351,190 @@ def test_a_loopback_target_goes_direct_even_with_an_upstream(upstream, echo):
         relay.stop()
     assert head.startswith("HTTP/1.1 200") and echoed == b"local"
     assert seen == []  # the upstream never saw it
+
+
+def _silent_proxy():
+    """A proxy that reads the CONNECT and closes without a word - what the relay sees
+    when something between it and the real proxy swallows the request."""
+
+    def handle(conn):
+        with conn:
+            _read_head(conn)
+
+    return _serve(handle)
+
+
+def test_a_proxy_that_sends_no_answer_is_named(echo):
+    server, port = _silent_proxy()
+    relay = Relay({"server": f"http://127.0.0.1:{port}", "username": "u", "password": "s3cret"})
+    address = relay.start()
+    try:
+        head, _ = _tunnel(address, f"echo.test:{echo}")
+    finally:
+        relay.stop()
+        server.close()
+    assert head == ""  # the client only sees the connection close
+    assert relay.refusal is None and relay.failures == 1 and relay.tunnels == 0
+    assert relay.upstream_error == f"the proxy at 127.0.0.1:{port} sent no answer to CONNECT"
+
+
+def test_a_proxy_that_cannot_be_reached_is_named(echo):
+    port = _free_port()
+    relay = Relay({"server": f"http://127.0.0.1:{port}", "username": "u", "password": "s3cret"})
+    address = relay.start()
+    try:
+        head, _ = _tunnel(address, f"echo.test:{echo}")
+    finally:
+        relay.stop()
+    assert head == ""
+    assert relay.refusal is None and relay.failures == 1
+    assert relay.upstream_error.startswith(f"could not connect to the proxy at 127.0.0.1:{port} (")
+    assert "s3cret" not in relay.upstream_error
+
+
+def test_a_refusal_is_explained_without_probing(monkeypatch):
+    monkeypatch.setattr(
+        relay_module, "captures_all_connections", lambda *a, **k: pytest.fail("probed")
+    )
+    relay = Relay({"server": "http://gate.example.com:8080"})
+    relay.refusal = "HTTP/1.1 402 Payment Required"
+    relay.upstream_error = "the proxy at gate.example.com:8080 sent no answer to CONNECT"
+    assert explain_failure(relay) == "the proxy answered: HTTP/1.1 402 Payment Required"
+
+
+@pytest.mark.parametrize("captured", [True, False])
+def test_the_vpn_hint_comes_only_when_any_address_connects(monkeypatch, captured):
+    ports = []
+
+    def probe(port, timeout=2.0):
+        ports.append(port)
+        return captured
+
+    monkeypatch.setattr(relay_module, "captures_all_connections", probe)
+    relay = Relay({"server": "http://gate.example.com:8080"})
+    relay.upstream_error = "the proxy at gate.example.com:8080 sent no answer to CONNECT"
+    why = explain_failure(relay)
+    assert why.startswith(relay.upstream_error)
+    assert ("accepts connections to any address" in why) is captured
+    assert ("let gate.example.com bypass it" in why) is captured
+    assert ports == [8080]  # probed on the proxy's own port
+
+
+def test_a_proxy_on_this_machine_gets_no_vpn_hint(monkeypatch):
+    monkeypatch.setattr(
+        relay_module, "captures_all_connections", lambda *a, **k: pytest.fail("probed")
+    )
+    relay = Relay({"server": "http://127.0.0.1:3128"})
+    relay.upstream_error = "the proxy at 127.0.0.1:3128 sent no answer to CONNECT"
+    assert explain_failure(relay) == relay.upstream_error
+
+
+def test_nothing_to_explain_when_the_relay_saw_nothing():
+    assert explain_failure(None) is None
+    assert explain_failure(Relay(None)) is None
+    assert explain_failure(Relay({"server": "http://gate.example.com:8080"})) is None
+
+
+def _free_port():
+    """A port nothing listens on. Not a closed listener: on Linux, closing a socket
+    that another thread is blocked in accept() on leaves the port listening."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
+def test_the_probe_reports_an_accepted_connection_and_a_refused_one(monkeypatch):
+    server, port = _serve(lambda conn: conn.close())
+    monkeypatch.setattr(relay_module, "UNROUTABLE", "127.0.0.1")
+    try:
+        assert relay_module.captures_all_connections(port)
+    finally:
+        server.close()
+    assert not relay_module.captures_all_connections(_free_port(), timeout=5)
+
+
+def test_a_proxy_that_holds_the_connect_is_named_and_stop_ends_it(echo):
+    # The lookup gives up after 15 s, the relay waits 30 s for the proxy: the
+    # explanation has to come from the CONNECT that is still waiting.
+    hung_up = threading.Event()
+
+    def handle(conn):
+        with conn:
+            _read_head(conn)
+            try:
+                conn.recv(1)  # returns when the relay hangs up
+            except OSError:
+                pass
+            hung_up.set()
+
+    server, port = _serve(handle)
+    relay = Relay({"server": f"http://127.0.0.1:{port}", "username": "u", "password": "p"})
+    host, rport = relay.start().removeprefix("http://").split(":")
+    client = socket.create_connection((host, int(rport)), timeout=5)
+    try:
+        client.sendall(f"CONNECT echo.test:{echo} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        deadline = time.monotonic() + 5
+        while relay.pending_upstream() != "answer" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert explain_failure(relay) == (
+            f"the proxy at 127.0.0.1:{port} had not answered CONNECT when the lookup gave up"
+        )
+    finally:
+        relay.stop()
+        client.close()
+    try:
+        assert hung_up.wait(5), "the handshake outlived stop()"
+    finally:
+        server.close()
+    assert relay.upstream_error is None  # stop() hanging up is not the proxy's silence
+
+
+def test_a_proxy_still_being_dialled_is_named(monkeypatch):
+    release = threading.Event()
+
+    def slow_open(self, host, port):
+        release.wait(5)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(Relay, "_open", slow_open)
+    monkeypatch.setattr(relay_module, "captures_all_connections", lambda *a, **k: False)
+    relay = Relay({"server": "http://gate.example.com:8080", "username": "u", "password": "p"})
+    host, rport = relay.start().removeprefix("http://").split(":")
+    client = socket.create_connection((host, int(rport)), timeout=5)
+    try:
+        client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+        deadline = time.monotonic() + 5
+        while relay.pending_upstream() != "connect" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert explain_failure(relay) == (
+            "the proxy at gate.example.com:8080 was still not reachable when the lookup gave up"
+        )
+    finally:
+        release.set()
+        relay.stop()
+        client.close()
+
+
+def test_exit_explains_a_proxy_that_never_answers(monkeypatch, capsys):
+    # The whole path a user sees: `stealthmaven exit` looks the exit up through the
+    # relay, the proxy swallows the CONNECT, and the error says so instead of only
+    # naming the lookup service's disconnect.
+    from stealthmaven import cli
+
+    server, port = _silent_proxy()
+    monkeypatch.delenv("IPINFO_TOKEN", raising=False)
+    try:
+        code = cli.main(["exit", "--proxy", f"http://u:s3cret@127.0.0.1:{port}"])
+    finally:
+        server.close()
+    err = capsys.readouterr().err
+    assert code == 2
+    assert err.strip() == (
+        "error: could not read the exit's location (ipinfo.io: RemoteDisconnected); "
+        f"the proxy at 127.0.0.1:{port} sent no answer to CONNECT"
+    )
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.8.9.1", "::1", "[::1]", "localhost",

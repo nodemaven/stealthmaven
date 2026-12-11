@@ -158,8 +158,12 @@ Over stdio, for Claude Code, Claude Desktop, Cursor and other local clients:
 
 ```json
 {"command": "uvx", "args": ["stealthmaven", "mcp", "--country", "us"],
- "env": {"NODEMAVEN_LOGIN": "...", "NODEMAVEN_PASSWORD": "..."}}
+ "env": {"NODEMAVEN_LOGIN": "<Proxy Username>", "NODEMAVEN_PASSWORD": "<Proxy Password>"}}
 ```
+
+Put the Proxy Username and Proxy Password from the NodeMaven dashboard in place
+of the two placeholders; left as they are, the server refuses to start a browser.
+If the server does not start on Windows, see [Troubleshooting](#troubleshooting).
 
 ```bash
 claude mcp add stealthmaven -- uvx stealthmaven mcp --country us
@@ -213,6 +217,38 @@ The client that connects decides how visible the automation is: patchright's
 `connect_over_cdp` keeps it hidden, while stock Playwright and Puppeteer
 announce themselves over CDP in ways detectors such as deviceandbrowserinfo.com
 read. Tools built on them can still drive the browser.
+
+## Troubleshooting
+
+**`uvx` fails with `os error 32` on Windows.** Seen with the packaged (MSIX)
+build of Claude Desktop, which runs servers with its own view of `AppData`: in
+folders there that existed before the app was installed - uv's default cache
+among them - installing one of stealthmaven's dependencies fails with
+`failed to remove directory ... (os error 32)`. Give uv a cache folder that does
+not exist yet, in the server's `env`:
+
+```json
+"env": {"UV_CACHE_DIR": "C:\\Users\\<you>\\AppData\\Local\\stealthmaven-uv",
+        "NODEMAVEN_LOGIN": "<Proxy Username>", "NODEMAVEN_PASSWORD": "<Proxy Password>"}
+```
+
+**The exit lookup fails.** The error names what the proxy did:
+
+- `the proxy answered: HTTP/1.1 407 ...` - the gateway refused the login, the
+  password, or a parameter such as the country;
+- `the proxy answered: HTTP/1.1 402 ...` - the account has no traffic left;
+- `the proxy at <host>:<port> sent no answer to CONNECT`, `had not answered
+  CONNECT`, `was still not reachable` or `could not connect to the proxy` - the
+  request never got an answer from the proxy. When the message goes on to say
+  that something accepts connections to any address, the connection is being
+  captured - by a VPN client in TUN mode on this machine, or a transparent proxy
+  on the network - and not delivered. Let the proxy's host bypass it: a route to
+  the proxy's addresses through your own network, or a per-app exclusion in the
+  VPN client. For the latter, name the Python interpreter that runs stealthmaven:
+  the `python` inside a virtual environment (uvx's included) only starts, or links
+  to, the interpreter the environment was built from - that is the process the
+  VPN client sees, and other tools may share it. `--python <path>` before the
+  package in uvx's arguments gives stealthmaven an interpreter of its own.
 
 ## License
 
