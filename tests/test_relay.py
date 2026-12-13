@@ -537,6 +537,62 @@ def test_exit_explains_a_proxy_that_never_answers(monkeypatch, capsys):
     )
 
 
+class _FakeSock:
+    """A socket for the paths a real one reaches only by timing: a peer gone mid-send."""
+
+    def __init__(self, reply=b"", fail_send=False):
+        self.reply, self.fail_send, self.closed = reply, fail_send, False
+
+    def sendall(self, data):
+        if self.fail_send:
+            raise ConnectionResetError("the peer went away")
+
+    def recv(self, n):
+        data, self.reply = self.reply, b""
+        return data
+
+    def settimeout(self, timeout):
+        pass
+
+    def shutdown(self, how):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def _relay_opening(monkeypatch, upstream):
+    monkeypatch.setattr(Relay, "_open", lambda self, host, port: upstream)
+    return Relay({"server": "http://gate.example.com:8080", "username": "u", "password": "p"})
+
+
+# Each early return before _pump closes the upstream socket and stops tracking it,
+# rather than leaving it open until stop().
+
+
+def test_a_plain_request_that_cannot_be_sent_closes_the_upstream(monkeypatch):
+    upstream = _FakeSock(fail_send=True)
+    relay = _relay_opening(monkeypatch, upstream)
+    relay._forward(_FakeSock(), "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+    assert upstream.closed and not relay._live and relay.failures == 1
+
+
+def test_a_refusal_the_browser_left_before_closes_the_upstream(monkeypatch):
+    upstream = _FakeSock(reply=b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+    relay = _relay_opening(monkeypatch, upstream)
+    relay._tunnel(_FakeSock(fail_send=True), "example.com:443")
+    assert upstream.closed and not relay._live
+    assert relay.failures == 1  # counted once, not again for the browser being gone
+    assert relay.refusal == "HTTP/1.1 407 Proxy Authentication Required"
+
+
+def test_a_tunnel_the_browser_left_before_the_200_closes_the_upstream(monkeypatch):
+    upstream = _FakeSock(reply=b"HTTP/1.1 200 Connection established\r\n\r\n")
+    relay = _relay_opening(monkeypatch, upstream)
+    relay._tunnel(_FakeSock(fail_send=True), "example.com:443")
+    assert upstream.closed and not relay._live
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.8.9.1", "::1", "[::1]", "localhost",
                                   "app.localhost"])  # fmt: skip
 def test_loopback_names(host):

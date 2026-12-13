@@ -162,6 +162,23 @@ def test_the_last_failure_carries_what_the_relay_saw(monkeypatch):
     assert stopped_when_asked == [False]
 
 
+def test_an_interrupted_explanation_still_stops_the_relay(monkeypatch):
+    from stealthmaven import browser
+
+    lookup, _ = _fake_lookup([geo.LookupFailed("dead")])
+    monkeypatch.setattr(browser.geo, "lookup", lookup)
+    relays = []
+
+    def explain(relay):  # Ctrl+C while the probe in it waits
+        relays.append(relay)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(browser, "explain_failure", explain)
+    with pytest.raises(KeyboardInterrupt):
+        browser._open_exit(_FakeSource(), "keep", True, 1)
+    assert relays and relays[0]._closing.is_set()
+
+
 def test_launch_without_a_proxy_warns_before_anything_starts(monkeypatch):
     from stealthmaven import NoProxyWarning
 

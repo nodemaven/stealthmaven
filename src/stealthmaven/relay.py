@@ -226,6 +226,12 @@ class Relay:
             self._live.add(upstream)
         return upstream
 
+    def _drop(self, upstream: socket.socket) -> None:
+        """Close an upstream socket that will not reach _pump, and stop tracking it."""
+        with self._lock:
+            self._live.discard(upstream)
+        _close(upstream)
+
     def _refuse(self, client: socket.socket) -> None:
         with self._lock:
             self.blocked += 1
@@ -258,40 +264,10 @@ class Relay:
             if self._upstream_addr is None or is_loopback(host):
                 upstream = self._open(host, port)
             else:
-                upstream = self._open_upstream()
-                request = (
-                    f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
-                    f"{self._auth}Proxy-Connection: Keep-Alive\r\n\r\n"
-                ).encode()
-                with self._lock:
-                    self._awaiting += 1
-                try:
-                    try:
-                        upstream.sendall(request)
-                        self._count(up=len(request), host=host)
-                    except OSError:
-                        pass  # the read below finds the socket closed and returns nothing
-                    reply = _read_head(upstream)
-                finally:
-                    with self._lock:
-                        self._awaiting -= 1
-                self._count(down=len(reply), host=host)
-                if _status(reply) != 200:
-                    # Pass the gateway's own answer through: its status is the
-                    # evidence (a bad parameter is 406 or 407 on some gateways).
-                    self._fail()
-                    self.refusal = _first_line(reply)[:200] or None
-                    if reply:
-                        client.sendall(reply.encode("latin-1"))
-                    elif not self._closing.is_set():  # stop() hanging up is not the proxy's silence
-                        self.upstream_error = (
-                            f"the proxy at {self._upstream_name} sent no answer to CONNECT"
-                        )
-                    with self._lock:
-                        self._live.discard(upstream)
-                    _close(upstream)
+                upstream = self._handshake(client, authority, host)
+                if upstream is None:
                     return
-        except OSError:
+        except OSError:  # the socket could not be opened, so there is nothing to close
             self._fail()
             return
         with self._lock:
@@ -299,9 +275,47 @@ class Relay:
         try:
             client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         except OSError:
-            _close(upstream)
+            self._drop(upstream)
             return
         self._pump(client, upstream, host)
+
+    def _handshake(self, client: socket.socket, authority: str, host: str) -> socket.socket | None:
+        """CONNECT through the upstream proxy. The socket on a 200; otherwise None,
+        with the reason recorded, the socket closed and the proxy's own answer passed
+        to the browser."""
+        upstream = self._open_upstream()
+        request = (
+            f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
+            f"{self._auth}Proxy-Connection: Keep-Alive\r\n\r\n"
+        ).encode()
+        with self._lock:
+            self._awaiting += 1
+        try:
+            try:
+                upstream.sendall(request)
+                self._count(up=len(request), host=host)
+            except OSError:
+                pass  # the read below finds the socket closed and returns nothing
+            reply = _read_head(upstream)
+        finally:
+            with self._lock:
+                self._awaiting -= 1
+        self._count(down=len(reply), host=host)
+        if _status(reply) == 200:
+            return upstream
+        # Pass the gateway's own answer through: its status is the evidence (a bad
+        # parameter is 406 or 407 on some gateways).
+        self._fail()
+        self.refusal = _first_line(reply)[:200] or None
+        if not reply and not self._closing.is_set():  # stop() hanging up is not its silence
+            self.upstream_error = f"the proxy at {self._upstream_name} sent no answer to CONNECT"
+        self._drop(upstream)
+        if reply:
+            try:
+                client.sendall(reply.encode("latin-1"))
+            except OSError:
+                pass  # the browser left; the refusal is recorded all the same
+        return None
 
     def _forward(self, client: socket.socket, head: str) -> None:
         """Plain HTTP in absolute-URI form (revocation checks, http:// redirects),
@@ -330,6 +344,7 @@ class Relay:
                 ln for ln in lines if not ln.lower().startswith(("connection:", "keep-alive:"))
             ]
             lines.insert(1, "Connection: close")
+        upstream = None
         try:
             if self._upstream_addr is None or is_loopback(host):
                 upstream = self._open(target.hostname, target.port or 80)
@@ -346,6 +361,8 @@ class Relay:
             upstream.sendall(data)
             self._count(up=len(data), host=host)
         except OSError:
+            if upstream is not None:
+                self._drop(upstream)
             self._fail()
             return
         self._pump(client, upstream, host)
