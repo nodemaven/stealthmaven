@@ -93,6 +93,10 @@ class Relay:
         #: it still waiting for an answer.
         self._dialing = 0
         self._awaiting = 0
+        #: Whether the latest attempt to CONNECT through the upstream went through
+        #: (None before any). `refusal` and `upstream_error` keep the last failure
+        #: whenever it happened; this says whether one has succeeded since.
+        self._last_connect_ok: bool | None = None
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         #: Client and upstream sockets in use, closed by stop().
@@ -212,6 +216,7 @@ class Relay:
             upstream = self._open(*self._upstream_addr)
         except OSError as exc:
             if not self._closing.is_set():
+                self._last_connect_ok = False
                 self.upstream_error = (
                     f"could not connect to the proxy at {self._upstream_name} "
                     f"({type(exc).__name__})"
@@ -302,13 +307,18 @@ class Relay:
                 self._awaiting -= 1
         self._count(down=len(reply), host=host)
         if _status(reply) == 200:
+            self._last_connect_ok = True
             return upstream
         # Pass the gateway's own answer through: its status is the evidence (a bad
         # parameter is 406 or 407 on some gateways).
         self._fail()
         self.refusal = _first_line(reply)[:200] or None
-        if not reply and not self._closing.is_set():  # stop() hanging up is not its silence
-            self.upstream_error = f"the proxy at {self._upstream_name} sent no answer to CONNECT"
+        if not self._closing.is_set():  # stop() hanging up is not the proxy's doing
+            self._last_connect_ok = False
+            if not reply:
+                self.upstream_error = (
+                    f"the proxy at {self._upstream_name} sent no answer to CONNECT"
+                )
         self._drop(upstream)
         if reply:
             try:
@@ -457,15 +467,19 @@ def explain_failure(relay: Relay | None) -> str | None:
     for the proxy, and a CONNECT still waiting is part of the answer."""
     if relay is None:
         return None
-    if relay.refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
+    # The latest attempt decides: a CONNECT still waiting, then whether the last one
+    # went through - an older failure explains nothing after that - then what failed.
+    name, waiting = relay._upstream_name, relay.pending_upstream()
+    if waiting == "answer":
+        reason = f"the proxy at {name} had not answered CONNECT when the lookup gave up"
+    elif waiting == "connect":
+        reason = f"the proxy at {name} was still not reachable when the lookup gave up"
+    elif relay._last_connect_ok:
+        return None
+    elif relay.refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
         return f"the proxy answered: {relay.refusal}"
-    reason = relay.upstream_error
-    if not reason:
-        name, waiting = relay._upstream_name, relay.pending_upstream()
-        if waiting == "answer":
-            reason = f"the proxy at {name} had not answered CONNECT when the lookup gave up"
-        elif waiting == "connect":
-            reason = f"the proxy at {name} was still not reachable when the lookup gave up"
+    else:
+        reason = relay.upstream_error
     if not reason:
         return None
     host, port = relay._upstream_addr

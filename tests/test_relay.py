@@ -593,6 +593,62 @@ def test_a_tunnel_the_browser_left_before_the_200_closes_the_upstream(monkeypatc
     assert upstream.closed and not relay._live
 
 
+REFUSED = b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"
+ESTABLISHED = b"HTTP/1.1 200 Connection established\r\n\r\n"
+
+
+def _relay_opening_each(monkeypatch, *upstreams):
+    queue = list(upstreams)
+    monkeypatch.setattr(Relay, "_open", lambda self, host, port: queue.pop(0))
+    monkeypatch.setattr(relay_module, "captures_all_connections", lambda *a, **k: False)
+    return Relay({"server": "http://gate.example.com:8080", "username": "u", "password": "p"})
+
+
+# The latest CONNECT decides what a failed lookup is blamed on: a lookup can ask more
+# than one service, each through its own CONNECT.
+
+
+def test_a_refusal_before_a_connect_that_went_through_explains_nothing(monkeypatch):
+    relay = _relay_opening_each(monkeypatch, _FakeSock(reply=REFUSED), _FakeSock(reply=ESTABLISHED))
+    relay._tunnel(_FakeSock(), "first.example:443")
+    relay._tunnel(_FakeSock(fail_send=True), "second.example:443")  # stops before _pump
+    assert relay.refusal == "HTTP/1.1 407 Proxy Authentication Required"  # kept as a record
+    assert explain_failure(relay) is None  # but not blamed: the proxy let the last one through
+
+
+def test_a_refusal_after_a_connect_that_went_through_is_explained(monkeypatch):
+    relay = _relay_opening_each(monkeypatch, _FakeSock(reply=ESTABLISHED), _FakeSock(reply=REFUSED))
+    relay._tunnel(_FakeSock(fail_send=True), "first.example:443")
+    relay._tunnel(_FakeSock(), "second.example:443")
+    assert explain_failure(relay) == (
+        "the proxy answered: HTTP/1.1 407 Proxy Authentication Required"
+    )
+
+
+def test_a_connect_still_waiting_comes_before_an_older_refusal(monkeypatch):
+    release = threading.Event()
+
+    class _Held(_FakeSock):
+        def recv(self, n):
+            release.wait(5)
+            return b""
+
+    relay = _relay_opening_each(monkeypatch, _FakeSock(reply=REFUSED), _Held())
+    relay._tunnel(_FakeSock(), "first.example:443")
+    waiting = threading.Thread(target=relay._tunnel, args=(_FakeSock(), "second.example:443"))
+    waiting.start()
+    try:
+        deadline = time.monotonic() + 5
+        while relay.pending_upstream() != "answer" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert explain_failure(relay) == (
+            "the proxy at gate.example.com:8080 had not answered CONNECT when the lookup gave up"
+        )
+    finally:
+        release.set()
+        waiting.join(5)
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.8.9.1", "::1", "[::1]", "localhost",
                                   "app.localhost"])  # fmt: skip
 def test_loopback_names(host):
