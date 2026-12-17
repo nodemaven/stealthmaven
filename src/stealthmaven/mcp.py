@@ -7,7 +7,7 @@ are UTF-8 whatever the system's default encoding is.
 Register it with an MCP client as a command, for example:
 
     {"command": "stealthmaven", "args": ["mcp", "--country", "us"],
-     "env": {"NODEMAVEN_LOGIN": "...", "NODEMAVEN_PASSWORD": "..."}}
+     "env": {"NODEMAVEN_LOGIN": "<Proxy Username>", "NODEMAVEN_PASSWORD": "<Proxy Password>"}}
 
 The browser starts on the first call that needs it. Pages are described to the model
 as an accessibility snapshot whose elements carry refs (`[ref=e5]`); `click` and

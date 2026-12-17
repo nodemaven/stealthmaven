@@ -32,6 +32,10 @@ NODEMAVEN_SESSION_TAG = "stealthmaven"
 NODEMAVEN_MCP_SESSION_TAG = "stealthmavenmcp"
 #: The gateway splits its username on hyphens, so a tag is letters and digits only.
 _TAG = re.compile(r"[a-z0-9]{1,24}")
+#: What examples put where the NodeMaven credentials go, compared case-insensitively.
+#: Copied as they are, they reach the gateway, which answers 407, and the first sign
+#: of it would be a failed exit lookup on the first page.
+PLACEHOLDERS = frozenset({"...", "\u2026", "<proxy username>", "<proxy password>"})
 
 
 class ProxySource(Protocol):
@@ -128,13 +132,22 @@ class NodeMavenSource:
 
         login = os.environ.get("NODEMAVEN_LOGIN")
         password = os.environ.get("NODEMAVEN_PASSWORD")
-        if not login or not password:
+        if not (login and login.strip()) or not (password and password.strip()):
             from .brand import signup
 
             raise RuntimeError(
                 "no NodeMaven proxy login: set NODEMAVEN_LOGIN and NODEMAVEN_PASSWORD "
                 "(Proxy Username and Proxy Password in the dashboard). No account yet: " + signup()
             )
+        for name, value, field in (
+            ("NODEMAVEN_LOGIN", login, "Proxy Username"),
+            ("NODEMAVEN_PASSWORD", password, "Proxy Password"),
+        ):
+            if value.strip().lower() in PLACEHOLDERS:
+                raise RuntimeError(
+                    f"{name} still holds the placeholder from the example: set it to the "
+                    f"{field} from the NodeMaven dashboard"
+                )
         if country:
             params["country"] = country
         self._proxy = Proxy(login=login, password=password, **params)

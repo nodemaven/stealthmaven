@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from . import geo, identity, install, profiles, useragent
 from . import screen as screens
 from .proxy import NODEMAVEN_SESSION_TAG, ProxySource, new_session_id, pick_source
-from .relay import Relay
+from .relay import Relay, explain_failure
 
 #: Switches the identity sets itself, or that replace the browser's own list
 #: rather than add to it (Chromium honours only the last `--disable-features`).
@@ -341,12 +341,18 @@ def _open_exit(source, session_id, lookup, attempts):
         try:
             return relay, browser_proxy, (_lookup(browser_proxy, relay) if lookup else None)
         except geo.LookupFailed as exc:
-            refusal = relay.refusal if relay is not None else None
-            if relay is not None:
-                relay.stop()
-            if attempt == attempts - 1:
-                if refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
-                    raise geo.LookupFailed(f"{exc}; the proxy answered: {refusal}") from None
+            last = attempt == attempts - 1
+            # Before stop(), which ends a CONNECT still waiting on the proxy: that wait
+            # is part of the answer. Only once, as the probe in it can take seconds; and
+            # in a finally, as the `except BaseException` below does not cover this block.
+            try:
+                why = explain_failure(relay) if last else None
+            finally:
+                if relay is not None:
+                    relay.stop()
+            if last:
+                if why:
+                    raise geo.LookupFailed(f"{exc}; {why}") from None
                 raise
         except BaseException:  # Ctrl+C during the lookup: do not leave the relay running
             if relay is not None:
@@ -464,6 +470,9 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             geolocation=ident.geolocation,
             args=ident.launch_args() + extra,
         )
+        if override is not None:
+            running = useragent.running_version(context)
+            useragent.forget_if_stale(channel, executable_path, override, running)
     except BaseException:
         pw.stop()
         raise

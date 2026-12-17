@@ -172,3 +172,71 @@ def test_behind_a_proxy_the_local_pages_still_work(refusing_proxy, clean_env):
         rows = {r.name: r.status for r in check._contexts(page)}
     assert rows == {"workers": check.OK, "client hints": check.OK,
                     "accept-language": check.OK, "webrtc policy": check.OK}  # fmt: skip
+
+
+def test_the_cache_key_changes_when_a_new_version_folder_lands(tmp_path):
+    exe = tmp_path / "chrome.exe"
+    exe.write_bytes(b"x")
+    (tmp_path / "158.0.8127.108").mkdir()
+    before = useragent._build_key(str(exe))
+    (tmp_path / "159.0.8154.58").mkdir()  # an update unpacked beside the old version
+    after = useragent._build_key(str(exe))
+    assert before != after and after.endswith("|159.0.8154.58")
+
+
+def test_a_channel_is_keyed_on_its_installed_file(tmp_path, monkeypatch):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows install layout")
+    app = tmp_path / "Google" / "Chrome" / "Application"
+    app.mkdir(parents=True)
+    (app / "chrome.exe").write_bytes(b"x")
+    (app / "159.0.8154.58").mkdir()
+    for name in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    key = useragent.cache_key("chrome", None)
+    assert key.startswith(str(app / "chrome.exe")) and key.endswith("|159.0.8154.58")
+    assert useragent.cache_key("no-such-channel", None) == "no-such-channel"
+
+
+def test_a_stale_entry_is_dropped_when_the_running_browser_differs(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEALTHMAVEN_HOME", str(tmp_path))
+    override = {"userAgentMetadata": {"fullVersion": "158.0.8127.108"}}
+    key = useragent.cache_key(None, None)
+    useragent._cache_file().write_text(json.dumps({key: override}), encoding="utf-8")
+    assert not useragent.forget_if_stale(None, None, override, "158.0.8127.108")
+    assert key in json.loads(useragent._cache_file().read_text(encoding="utf-8"))
+    assert useragent.forget_if_stale(None, None, override, "159.0.8154.58")
+    assert key not in json.loads(useragent._cache_file().read_text(encoding="utf-8"))
+
+
+def test_program_files_is_found_without_its_variables(tmp_path, monkeypatch):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows install layout")
+    app = tmp_path / "Program Files" / "Google" / "Chrome" / "Application"
+    app.mkdir(parents=True)
+    (app / "chrome.exe").write_bytes(b"x")
+    for name in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOMEDRIVE", str(tmp_path).rstrip("\\"))
+    assert useragent.channel_executable("chrome") == str(app / "chrome.exe")
+
+
+def test_the_running_version_comes_from_devtools_without_a_browser_object():
+    class Session:
+        def send(self, method):
+            assert method == "Browser.getVersion"
+            return {"product": "Chrome/159.0.8154.58"}
+
+    class Context:
+        browser = None
+        pages = ["page"]
+
+        def new_cdp_session(self, page):
+            return Session()
+
+    assert useragent.running_version(Context()) == "159.0.8154.58"

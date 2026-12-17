@@ -10,7 +10,7 @@ from . import __version__, brand, geo, profiles
 from .browser import launch
 from .identity import build
 from .proxy import NODEMAVEN_MCP_SESSION_TAG, new_session_id, pick_source
-from .relay import Relay
+from .relay import Relay, explain_failure
 
 
 def _identity_line(ident) -> str:
@@ -137,8 +137,9 @@ def _cmd_exit(a) -> int:
     try:
         found = geo.lookup(relay.start())
     except geo.LookupFailed as exc:
-        if relay.refusal:  # the gateway's own status line: 407 wrong password, 402 no traffic
-            raise geo.LookupFailed(f"{exc}; the proxy answered: {relay.refusal}") from None
+        why = explain_failure(relay)
+        if why:
+            raise geo.LookupFailed(f"{exc}; {why}") from None
         raise
     finally:
         relay.stop()
