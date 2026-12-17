@@ -83,8 +83,14 @@ def channel_executable(channel: str) -> str | None:
         return None
     if platform != "win32":
         return rel if os.path.exists(rel) else None
-    for base in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
-        root = os.environ.get(base)
+    drive = os.environ.get("HOMEDRIVE", "C:")
+    roots = [
+        os.environ.get("LOCALAPPDATA"),
+        # A service started with a stripped environment may lack these two.
+        os.environ.get("PROGRAMFILES") or os.path.join(drive + os.sep, "Program Files"),
+        os.environ.get("PROGRAMFILES(X86)") or os.path.join(drive + os.sep, "Program Files (x86)"),
+    ]
+    for root in roots:
         if root and os.path.exists(os.path.join(root, rel)):
             return os.path.join(root, rel)
     return None
@@ -123,6 +129,20 @@ def cache_key(channel, executable_path) -> str:
         found = channel_executable(channel)
         return _build_key(found) if found else channel
     return "chromium"
+
+
+def running_version(context) -> str | None:
+    """The version of the browser a context runs in: from its Browser object, or over
+    DevTools where a persistent context does not expose one."""
+    browser = getattr(context, "browser", None)
+    if browser is not None:
+        return browser.version
+    try:
+        page = context.pages[0] if context.pages else context.new_page()
+        product = context.new_cdp_session(page).send("Browser.getVersion")["product"]
+        return product.split("/", 1)[-1]
+    except Exception:  # noqa: BLE001 - only a staleness hint; never fail a launch on it
+        return None
 
 
 def forget_if_stale(channel, executable_path, override: dict, running_version: str | None) -> bool:

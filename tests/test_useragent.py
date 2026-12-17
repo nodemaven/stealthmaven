@@ -210,3 +210,33 @@ def test_a_stale_entry_is_dropped_when_the_running_browser_differs(tmp_path, mon
     assert key in json.loads(useragent._cache_file().read_text(encoding="utf-8"))
     assert useragent.forget_if_stale(None, None, override, "159.0.8154.58")
     assert key not in json.loads(useragent._cache_file().read_text(encoding="utf-8"))
+
+
+def test_program_files_is_found_without_its_variables(tmp_path, monkeypatch):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows install layout")
+    app = tmp_path / "Program Files" / "Google" / "Chrome" / "Application"
+    app.mkdir(parents=True)
+    (app / "chrome.exe").write_bytes(b"x")
+    for name in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOMEDRIVE", str(tmp_path).rstrip("\\"))
+    assert useragent.channel_executable("chrome") == str(app / "chrome.exe")
+
+
+def test_the_running_version_comes_from_devtools_without_a_browser_object():
+    class Session:
+        def send(self, method):
+            assert method == "Browser.getVersion"
+            return {"product": "Chrome/159.0.8154.58"}
+
+    class Context:
+        browser = None
+        pages = ["page"]
+
+        def new_cdp_session(self, page):
+            return Session()
+
+    assert useragent.running_version(Context()) == "159.0.8154.58"

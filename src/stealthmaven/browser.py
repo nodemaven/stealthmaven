@@ -471,7 +471,7 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             args=ident.launch_args() + extra,
         )
         if override is not None:
-            running = context.browser.version if context.browser else None
+            running = useragent.running_version(context)
             useragent.forget_if_stale(channel, executable_path, override, running)
     except BaseException:
         pw.stop()
