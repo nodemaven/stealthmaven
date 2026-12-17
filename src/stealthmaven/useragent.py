@@ -40,13 +40,105 @@ def _cache_file() -> Path:
     return profiles.home() / "ua-metadata.json"
 
 
+#: Where each Chrome or Edge channel installs itself, by platform: a channel has no
+#: path of its own, and the cache key needs the file an update replaces.
+_CHANNEL_DIRS = {
+    "win32": {
+        "chrome": r"Google\Chrome\Application\chrome.exe",
+        "chrome-beta": r"Google\Chrome Beta\Application\chrome.exe",
+        "chrome-dev": r"Google\Chrome Dev\Application\chrome.exe",
+        "chrome-canary": r"Google\Chrome SxS\Application\chrome.exe",
+        "msedge": r"Microsoft\Edge\Application\msedge.exe",
+        "msedge-beta": r"Microsoft\Edge Beta\Application\msedge.exe",
+        "msedge-dev": r"Microsoft\Edge Dev\Application\msedge.exe",
+        "msedge-canary": r"Microsoft\Edge SxS\Application\msedge.exe",
+    },
+    "linux": {
+        "chrome": "/opt/google/chrome/chrome",
+        "chrome-beta": "/opt/google/chrome-beta/chrome",
+        "chrome-dev": "/opt/google/chrome-unstable/chrome",
+        "msedge": "/opt/microsoft/msedge/msedge",
+        "msedge-beta": "/opt/microsoft/msedge-beta/msedge",
+        "msedge-dev": "/opt/microsoft/msedge-dev/msedge",
+    },
+    "darwin": {
+        "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "chrome-beta": "/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+        "chrome-dev": "/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev",
+        "chrome-canary": (
+            "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"
+        ),
+        "msedge": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    },
+}
+
+
+def channel_executable(channel: str) -> str | None:
+    """The installed file for a channel, if it is where the channel puts it."""
+    import sys
+
+    platform = "linux" if sys.platform.startswith("linux") else sys.platform
+    rel = _CHANNEL_DIRS.get(platform, {}).get(channel)
+    if rel is None:
+        return None
+    if platform != "win32":
+        return rel if os.path.exists(rel) else None
+    for base in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        root = os.environ.get(base)
+        if root and os.path.exists(os.path.join(root, rel)):
+            return os.path.join(root, rel)
+    return None
+
+
+def _newest_version_dir(folder: str) -> str:
+    """Chrome on Windows unpacks each version into a folder named after it, beside the
+    executable; an update adds one."""
+    import re
+
+    found = []
+    try:
+        for name in os.listdir(folder):
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", name):
+                found.append(tuple(int(x) for x in name.split(".")))
+    except OSError:
+        return ""
+    return ".".join(map(str, max(found))) if found else ""
+
+
 def _build_key(executable: str) -> str:
-    """The executable and its size and time: a browser update changes the key."""
+    """The executable, its size and time, and the newest version folder beside it: a
+    browser update changes the key."""
     try:
         st = os.stat(executable)
-        return f"{executable}|{st.st_size}|{int(st.st_mtime)}"
     except OSError:
         return executable
+    version = _newest_version_dir(os.path.dirname(executable))
+    return f"{executable}|{st.st_size}|{int(st.st_mtime)}|{version}"
+
+
+def cache_key(channel, executable_path) -> str:
+    if executable_path:
+        return _build_key(executable_path)
+    if channel:
+        found = channel_executable(channel)
+        return _build_key(found) if found else channel
+    return "chromium"
+
+
+def forget_if_stale(channel, executable_path, override: dict, running_version: str | None) -> bool:
+    """Drop the cached entry when the browser that started is not the build it was read
+    from (an update the key could not see); the next start reads it again."""
+    cached = (override or {}).get("userAgentMetadata", {}).get("fullVersion")
+    if not running_version or not cached or running_version == cached:
+        return False
+    cache = _cache_file()
+    try:
+        stored = json.loads(cache.read_text(encoding="utf-8"))
+        stored.pop(cache_key(channel, executable_path), None)
+        cache.write_text(json.dumps(stored, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    return True
 
 
 def override_from(real: dict) -> dict:
@@ -110,7 +202,7 @@ def read_real(pw, channel, executable_path, proxy) -> dict:
 
 def override_for(pw, channel, executable_path, proxy) -> dict:
     """The override for this browser build, from the cache or a fresh read."""
-    key = _build_key(executable_path or channel or "chromium")
+    key = cache_key(channel, executable_path)
     cache = _cache_file()
     try:
         stored = json.loads(cache.read_text(encoding="utf-8"))

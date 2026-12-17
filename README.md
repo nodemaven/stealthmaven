@@ -96,6 +96,13 @@ the exit's address. It gets past more commercial anti-bot services than Chromium
 on patchright - Kasada among them - so use it where the default engine is
 refused.
 
+`channel="chrome"` (`--channel chrome` on the command line) runs the Google Chrome
+installed on the machine instead of the bundled Chromium, with the same identity.
+Some anti-bot services, Kasada among them, refuse unbranded Chromium builds and let
+Google Chrome through, so where Chrome is installed this is the way past them on the
+Chromium engine. Chrome updates itself; stealthmaven reads its client hints again
+after an update.
+
 An `http://` proxy is reached through a local relay that counts traffic
 (`browser.traffic()`) and refuses Chrome's own update checks and background
 downloads, which would otherwise be billed as proxy traffic. The relay, like
