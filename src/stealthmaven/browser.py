@@ -125,6 +125,29 @@ def check_args(args) -> list[str]:
     return list(args)
 
 
+#: An extension that adds Google's network speech voices, which Google Chrome lists
+#: and Chromium builds do not. It speaks through the browser's own speech API, so a
+#: page sees ordinary voices; nothing is injected into the page.
+VOICES_EXTENSION = Path(__file__).parent / "assets" / "voices"
+
+_EXTENSION_SWITCHES = ("--load-extension=", "--disable-extensions-except=")
+
+
+def with_voices(args: list[str]) -> list[str]:
+    """`args` with the voices extension loaded, merged into any extensions the caller
+    loads: Chromium reads only the last of each switch, so a second one would drop
+    either ours or theirs."""
+    paths = [str(VOICES_EXTENSION)]
+    rest = []
+    for arg in args:
+        if arg.startswith(_EXTENSION_SWITCHES):
+            paths += [x for x in arg.split("=", 1)[1].split(",") if x and x not in paths]
+        else:
+            rest.append(arg)
+    joined = ",".join(paths)
+    return rest + [f"--disable-extensions-except={joined}", f"--load-extension={joined}"]
+
+
 def _merge(base: dict, extra: dict) -> dict:
     for key, value in extra.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
@@ -459,6 +482,10 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             # on each page (useragent.py says why both).
             override = useragent.override_for(pw, channel, executable_path, browser_proxy)
             extra = extra + screens.switches(size) + [f"--user-agent={override['userAgent']}"]
+        if not channel:
+            # Google Chrome has these voices itself, and its builds since 137
+            # ignore --load-extension.
+            extra = with_voices(extra)
         context = pw.chromium.launch_persistent_context(
             user_data_dir=user_data,
             headless=headless,
