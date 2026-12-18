@@ -1,0 +1,206 @@
+{
+  "manifest_version": 3,
+  "name": "Speech voices",
+  "version": "1.0",
+  "description": "Google's network speech voices, as Google Chrome lists them.",
+  "permissions": [
+    "ttsEngine"
+  ],
+  "background": {
+    "service_worker": "engine.js"
+  },
+  "tts_engine": {
+    "voices": [
+      {
+        "voice_name": "Google Deutsch",
+        "lang": "de-DE",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google US English",
+        "lang": "en-US",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google UK English Female",
+        "lang": "en-GB",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google UK English Male",
+        "lang": "en-GB",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google espa\u00f1ol",
+        "lang": "es-ES",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google espa\u00f1ol de Estados Unidos",
+        "lang": "es-US",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google fran\u00e7ais",
+        "lang": "fr-FR",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google \u0939\u093f\u0928\u094d\u0926\u0940",
+        "lang": "hi-IN",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google Bahasa Indonesia",
+        "lang": "id-ID",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google italiano",
+        "lang": "it-IT",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google \u65e5\u672c\u8a9e",
+        "lang": "ja-JP",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google \ud55c\uad6d\uc758",
+        "lang": "ko-KR",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google Nederlands",
+        "lang": "nl-NL",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google polski",
+        "lang": "pl-PL",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google portugu\u00eas do Brasil",
+        "lang": "pt-BR",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google \u0440\u0443\u0441\u0441\u043a\u0438\u0439",
+        "lang": "ru-RU",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google\u00a0\u666e\u901a\u8bdd\uff08\u4e2d\u56fd\u5927\u9646\uff09",
+        "lang": "zh-CN",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google\u00a0\u7ca4\u8a9e\uff08\u9999\u6e2f\uff09",
+        "lang": "zh-HK",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      },
+      {
+        "voice_name": "Google \u570b\u8a9e\uff08\u81fa\u7063\uff09",
+        "lang": "zh-TW",
+        "remote": true,
+        "event_types": [
+          "start",
+          "end",
+          "error"
+        ]
+      }
+    ]
+  }
+}

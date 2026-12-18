@@ -92,9 +92,8 @@ headless mode, so no window - and `screen=None` turns this off.
 `engine="camoufox"` (Firefox, `pip install "stealthmaven[camoufox]"`; Camoufox
 downloads its browser on first launch, or `stealthmaven install --camoufox`) uses the same proxy, lookup, timezone and languages;
 Camoufox builds the rest of its fingerprint itself; its WebRTC candidates carry
-the exit's address. It gets past more commercial anti-bot services than Chromium
-on patchright - Kasada among them - so use it where the default engine is
-refused.
+the exit's address. It gets past some commercial anti-bot services that refuse
+Chromium on patchright, so use it where the default engine is refused.
 
 `channel="chrome"` (`--channel chrome` on the command line) runs the Google Chrome
 installed on the machine instead of the bundled Chromium, with the same identity.
@@ -102,6 +101,13 @@ Some anti-bot services, Kasada among them, refuse unbranded Chromium builds and 
 Google Chrome through, so where Chrome is installed this is the way past them on the
 Chromium engine. Chrome updates itself; stealthmaven reads its client hints again
 after an update.
+
+Google Chrome lists Google's network speech voices in `speechSynthesis.getVoices()`
+and Chromium builds do not, and some anti-bot services, Kasada among them, refuse a
+browser without them. On the bundled Chromium stealthmaven loads a small extension
+that adds the same voices through the browser's own speech API, so a page sees
+ordinary voices and no page script is changed. They report speaking without
+producing sound. Extensions passed with `--load-extension` are loaded alongside it.
 
 An `http://` proxy is reached through a local relay that counts traffic
 (`browser.traffic()`) and refuses Chrome's own update checks and background

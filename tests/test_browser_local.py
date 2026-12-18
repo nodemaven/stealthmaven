@@ -210,3 +210,21 @@ def test_a_page_read_returns_values_and_awaits_promises(page_url, clean_env):
         assert check.evaluate_within(page, "() => Infinity") == float("inf")
         slow = "async () => { await new Promise(r => setTimeout(r, 500)); return [1, 'a']; }"
         assert check.evaluate_within(page, slow) == [1, "a"]
+
+
+VOICES = """() => new Promise(done => {
+  const read = () => speechSynthesis.getVoices().map(v => [v.name, v.localService]);
+  const ready = () => read().some(([name]) => name === 'Google US English');
+  if (ready()) return done(read());
+  speechSynthesis.addEventListener('voiceschanged', () => { if (ready()) done(read()); });
+  setTimeout(() => done(read()), 10000);
+})"""
+
+
+def test_chromium_lists_googles_speech_voices_as_chrome_does(page_url, clean_env):
+    with _launch() as browser:
+        page = browser.pages[0] if browser.pages else browser.new_page()
+        page.goto(page_url)
+        voices = dict(page.evaluate(VOICES))
+    assert voices.get("Google US English") is False  # a network voice, as in Chrome
+    assert sum(name.startswith("Google") for name in voices) == 19

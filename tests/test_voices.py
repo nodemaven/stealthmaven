@@ -1,0 +1,39 @@
+"""The speech-voices extension: what it declares and how it joins the switches."""
+
+import json
+
+from stealthmaven import browser
+
+MANIFEST = json.loads((browser.VOICES_EXTENSION / "manifest.json").read_text(encoding="ascii"))
+
+
+def test_the_extension_declares_chromes_google_voices_as_network_voices():
+    voices = MANIFEST["tts_engine"]["voices"]
+    assert len(voices) == 19
+    assert voices[1] == {
+        "voice_name": "Google US English",
+        "lang": "en-US",
+        "remote": True,
+        "event_types": ["start", "end", "error"],
+    }
+    assert all(v["voice_name"].startswith("Google") and v["remote"] for v in voices)
+    assert MANIFEST["permissions"] == ["ttsEngine"]
+    assert (browser.VOICES_EXTENSION / MANIFEST["background"]["service_worker"]).is_file()
+
+
+def test_the_extension_is_loaded_and_nothing_else_is_allowed():
+    path = str(browser.VOICES_EXTENSION)
+    assert browser.with_voices(["--lang=en-US"]) == [
+        "--lang=en-US",
+        f"--disable-extensions-except={path}",
+        f"--load-extension={path}",
+    ]
+
+
+def test_extensions_the_caller_loads_are_kept_in_one_switch():
+    path = str(browser.VOICES_EXTENSION)
+    out = browser.with_voices(["--load-extension=C:/a,C:/b", "--disable-extensions-except=C:/a"])
+    assert out == [
+        f"--disable-extensions-except={path},C:/a,C:/b",
+        f"--load-extension={path},C:/a,C:/b",
+    ]
