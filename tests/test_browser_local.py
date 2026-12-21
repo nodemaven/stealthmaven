@@ -222,9 +222,12 @@ VOICES = """() => new Promise(done => {
 
 
 def test_chromium_lists_googles_speech_voices_as_chrome_does(page_url, clean_env):
-    with _launch() as browser:
-        page = browser.pages[0] if browser.pages else browser.new_page()
-        page.goto(page_url)
-        voices = dict(page.evaluate(VOICES))
-    assert voices.get("Google US English") is False  # a network voice, as in Chrome
-    assert sum(name.startswith("Google") for name in voices) == 19
+    # The first page right after launch is where the voices used to be missing
+    # (about one launch in five in headless), so several launches are checked.
+    for _ in range(3):
+        with _launch(headless=True) as browser:
+            page = browser.pages[0] if browser.pages else browser.new_page()
+            page.goto(page_url)
+            voices = dict(page.evaluate(VOICES))
+        assert voices.get("Google US English") is False  # a network voice, as in Chrome
+        assert sum(name.startswith("Google") for name in voices) == 19

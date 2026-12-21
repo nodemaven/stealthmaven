@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import time
 import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -131,6 +132,48 @@ def check_args(args) -> list[str]:
 VOICES_EXTENSION = Path(__file__).parent / "assets" / "voices"
 
 _EXTENSION_SWITCHES = ("--load-extension=", "--disable-extensions-except=")
+
+
+_VOICES_MANIFEST = json.loads((VOICES_EXTENSION / "manifest.json").read_text(encoding="ascii"))
+_VOICES_WORKER = "/" + _VOICES_MANIFEST["background"]["service_worker"]
+_VOICES_COUNT = len(_VOICES_MANIFEST["tts_engine"]["voices"])
+_COUNT_OWN_VOICES = """() => new Promise(done => chrome.tts.getVoices(
+  voices => done(voices.filter(v => v.extensionId === chrome.runtime.id).length)))"""
+
+
+def wait_for_voices(context, timeout: float = 5.0) -> None:
+    """Return once the browser lists the extension's voices. A page that asks for
+    voices before the browser has registered them keeps the shorter list until it
+    is reloaded, and the first page is opened right after launch."""
+    from patchright.sync_api import Error
+
+    deadline = time.monotonic() + timeout
+
+    def ours(worker) -> bool:
+        return worker.url.startswith("chrome-extension://") and worker.url.endswith(_VOICES_WORKER)
+
+    try:
+        worker = next((w for w in context.service_workers if ours(w)), None)
+        if worker is None:
+            worker = context.wait_for_event("serviceworker", predicate=ours, timeout=timeout * 1000)
+        while worker.evaluate(_COUNT_OWN_VOICES) < _VOICES_COUNT:
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            time.sleep(0.05)
+    except (Error, TimeoutError):
+        warnings.warn(
+            f"the speech voices were not listed within {timeout:.0f} s; "
+            "the first page may see fewer voices than Google Chrome",
+            stacklevel=3,
+        )
+
+
+def wants_voices(channel: str | None) -> bool:
+    """Whether a launch on `channel` gets the voices extension: the bundled
+    Chromium (no channel, or "chromium") and `executable_path` builds do. Google
+    Chrome lists these voices itself, and Microsoft Edge lists its own and none of
+    Google's, so adding them there would make the list match neither browser."""
+    return not channel or channel == "chromium"
 
 
 def with_voices(args: list[str]) -> list[str]:
@@ -482,9 +525,8 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             # on each page (useragent.py says why both).
             override = useragent.override_for(pw, channel, executable_path, browser_proxy)
             extra = extra + screens.switches(size) + [f"--user-agent={override['userAgent']}"]
-        if not channel:
-            # Google Chrome has these voices itself, and its builds since 137
-            # ignore --load-extension.
+        voices = wants_voices(channel)
+        if voices:
             extra = with_voices(extra)
         context = pw.chromium.launch_persistent_context(
             user_data_dir=user_data,
@@ -497,6 +539,8 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             geolocation=ident.geolocation,
             args=ident.launch_args() + extra,
         )
+        if voices:
+            wait_for_voices(context)
         if override is not None:
             running = useragent.running_version(context)
             useragent.forget_if_stale(channel, executable_path, override, running)

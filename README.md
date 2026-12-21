@@ -104,10 +104,12 @@ after an update.
 
 Google Chrome lists Google's network speech voices in `speechSynthesis.getVoices()`
 and Chromium builds do not, and some anti-bot services, Kasada among them, refuse a
-browser without them. On the bundled Chromium stealthmaven loads a small extension
-that adds the same voices through the browser's own speech API, so a page sees
-ordinary voices and no page script is changed. They report speaking without
-producing sound. Extensions passed with `--load-extension` are loaded alongside it.
+browser without them. On the bundled Chromium, and on a build given with
+`executable_path`, stealthmaven loads a small extension that adds the same voices
+through the browser's own speech API, so a page sees ordinary voices and no page
+script is changed. They report speaking without producing sound. `channel="chrome"`
+does not get it, since Chrome has the voices itself, and neither does Edge. Extensions
+passed with `--load-extension` are loaded alongside it.
 
 An `http://` proxy is reached through a local relay that counts traffic
 (`browser.traffic()`) and refuses Chrome's own update checks and background

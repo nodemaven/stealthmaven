@@ -17,7 +17,7 @@ def test_the_extension_declares_chromes_google_voices_as_network_voices():
         "event_types": ["start", "end", "error"],
     }
     assert all(v["voice_name"].startswith("Google") and v["remote"] for v in voices)
-    assert MANIFEST["permissions"] == ["ttsEngine"]
+    assert MANIFEST["permissions"] == ["ttsEngine", "tts"]
     assert (browser.VOICES_EXTENSION / MANIFEST["background"]["service_worker"]).is_file()
 
 
@@ -37,3 +37,10 @@ def test_extensions_the_caller_loads_are_kept_in_one_switch():
         f"--disable-extensions-except={path},C:/a,C:/b",
         f"--load-extension={path},C:/a,C:/b",
     ]
+
+
+def test_only_the_bundled_chromium_and_its_headless_channel_get_the_voices():
+    assert browser.wants_voices(None)
+    assert browser.wants_voices("chromium")
+    for branded in ("chrome", "chrome-beta", "chrome-canary", "msedge", "msedge-dev"):
+        assert not browser.wants_voices(branded)

@@ -4,7 +4,8 @@
   "version": "1.0",
   "description": "Google's network speech voices, as Google Chrome lists them.",
   "permissions": [
-    "ttsEngine"
+    "ttsEngine",
+    "tts"
   ],
   "background": {
     "service_worker": "engine.js"
