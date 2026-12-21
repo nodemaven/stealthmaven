@@ -17,6 +17,8 @@ def test_the_extension_declares_chromes_google_voices_as_network_voices():
         "event_types": ["start", "end", "error"],
     }
     assert all(v["voice_name"].startswith("Google") and v["remote"] for v in voices)
+    # ttsEngine declares the voices; tts lets launch() ask the browser, from the
+    # extension's worker, whether it lists them yet (browser.wait_for_voices).
     assert MANIFEST["permissions"] == ["ttsEngine", "tts"]
     assert (browser.VOICES_EXTENSION / MANIFEST["background"]["service_worker"]).is_file()
 

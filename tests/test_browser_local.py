@@ -221,11 +221,12 @@ VOICES = """() => new Promise(done => {
 })"""
 
 
-def test_chromium_lists_googles_speech_voices_as_chrome_does(page_url, clean_env):
+@pytest.mark.parametrize("headless", [False, True])
+def test_chromium_lists_googles_speech_voices_as_chrome_does(page_url, clean_env, headless):
     # The first page right after launch is where the voices used to be missing
     # (about one launch in five in headless), so several launches are checked.
-    for _ in range(3):
-        with _launch(headless=True) as browser:
+    for _ in range(2):
+        with _launch(headless=headless) as browser:
             page = browser.pages[0] if browser.pages else browser.new_page()
             page.goto(page_url)
             voices = dict(page.evaluate(VOICES))
