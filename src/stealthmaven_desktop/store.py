@@ -1,0 +1,299 @@
+"""Profiles on disk: metadata in SQLite, browser data in a folder per profile.
+
+Secrets never go into the database: proxy passwords live in the OS keyring
+(see `keystore.py`), keyed by profile id.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+ENGINES = ("patchright", "chrome", "camoufox")
+PROXY_KINDS = ("nodemaven", "custom", "none")
+_NAME = re.compile(r"^\S(.{0,98}\S)?$")
+_COUNTRY = re.compile(r"^[a-z]{2}$")
+
+
+def home() -> Path:
+    """The app's data folder. `STEALTHMAVEN_DESKTOP_HOME` overrides it."""
+    override = os.environ.get("STEALTHMAVEN_DESKTOP_HOME")
+    if override:
+        return Path(override)
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "stealthmaven-desktop"
+    return Path.home() / ".local" / "share" / "stealthmaven-desktop"
+
+
+@dataclass
+class Profile:
+    name: str
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    folder: str = ""
+    tags: list[str] = field(default_factory=list)
+    notes: str = ""
+    engine: str = "patchright"
+    proxy_kind: str = "nodemaven"
+    #: NodeMaven: two-letter country.
+    country: str = ""
+    #: Custom proxy as scheme://user@host:port; its password is in the keyring.
+    proxy_url: str = ""
+    #: Fixed values instead of the ones taken from the exit ('' = from the exit).
+    timezone: str = ""
+    locale: str = ""
+    #: What the first good launch saw, so a later launch can notice a moved exit. The sticky
+    #: NodeMaven session itself is kept by stealthmaven in the profile folder.
+    pinned_country: str = ""
+    pinned_timezone: str = ""
+    pinned_locale: str = ""
+    created: float = field(default_factory=time.time)
+    last_used: float = 0.0
+
+    def check(self) -> None:
+        if not _NAME.match(self.name):
+            raise ValueError("name: 1-100 characters, no leading or trailing spaces")
+        if self.engine not in ENGINES:
+            raise ValueError(f"engine: one of {', '.join(ENGINES)}")
+        if self.proxy_kind not in PROXY_KINDS:
+            raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
+        if self.country and not _COUNTRY.match(self.country):
+            raise ValueError("country: two lowercase letters, such as us")
+        # Whatever the kind: the URL is saved with the profile either way.
+        if self.proxy_url or self.proxy_kind == "custom":
+            self._check_custom_proxy()
+
+    def _check_custom_proxy(self) -> None:
+        _, password = split_password(self.proxy_url)
+        parts = urlsplit(self.proxy_url)
+        if password:
+            raise ValueError("custom proxy: the password goes to the keyring, not the URL")
+        if parts.scheme == "socks5" and self.proxy_kind == "custom":
+            if parts.username:
+                raise ValueError(
+                    "custom proxy: browsers take SOCKS5 without a login only; "
+                    "use the provider's HTTP port"
+                )
+            if not (self.timezone and self.locale):
+                raise ValueError(
+                    "custom proxy: SOCKS5 needs a fixed timezone and language, because "
+                    "its exit cannot be looked up"
+                )
+
+    @property
+    def family(self) -> str:
+        """Whose browser data the profile holds: Chromium and Chrome share a kind."""
+        return "camoufox" if self.engine == "camoufox" else "patchright"
+
+
+#: host:port or host:port:login:password, as many providers hand their proxies out.
+_PLAIN = re.compile(r"^([^\s:/@]+):(\d{1,5})(?::([^:\s]+):(\S+))?$")
+_PROXY_FORM = (
+    "custom proxy: write it as http://login:password@host:port, or socks5://host:port. "
+    "In the login and password, write / as %2F, ? as %3F, # as %23 and % as %25"
+)
+
+
+def split_password(url: str) -> tuple[str, str]:
+    """A proxy URL without its password, and the password ('' if none). Anything that is
+    not plainly a proxy URL is refused: a misread one could leave the password in the part
+    that is saved. The error repeats nothing of the input, for the same reason."""
+    url = url.strip()
+    if plain := _PLAIN.match(url):
+        host, port, user, password = plain.groups()
+        login = f"{quote(user, safe='')}:{quote(password, safe='')}@" if user else ""
+        url = f"http://{login}{host}:{port}"
+    try:
+        parts = urlsplit(url)
+        port, host = parts.port, parts.hostname or ""
+    except ValueError:
+        raise ValueError(_PROXY_FORM) from None
+    # host:port@login:password, the other way round, reads as a host named after the login.
+    swapped = "." not in host and "." in (parts.username or "")
+    extra = parts.path not in ("", "/") or parts.query or parts.fragment
+    if parts.scheme not in ("http", "socks5") or not (port and host) or swapped or extra:
+        raise ValueError(_PROXY_FORM)
+    if parts.password and not parts.username:
+        raise ValueError(_PROXY_FORM)
+    netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    if parts.username:
+        netloc = f"{parts.username}@{netloc}"
+    return f"{parts.scheme}://{netloc}", parts.password or ""
+
+
+def private_write(path: Path, text: str) -> None:
+    """Write a file only this user can read. On Windows the app's folder sees to that."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(fd, "w", encoding="utf-8") as file:
+        file.write(text)
+
+
+_SCHEMA = [
+    # 1: profiles
+    """
+    CREATE TABLE profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        data TEXT NOT NULL
+    )
+    """,
+]
+_COLUMNS = {f.name for f in fields(Profile)}
+
+
+class Store:
+    def __init__(self, root: Path | None = None):
+        self.root = (Path(root) if root else home()).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            self.root.chmod(0o700)
+        self.db_path = self.root / "profiles.db"
+        self._migrate()
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _migrate(self) -> None:
+        with self._db() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            for number, statement in enumerate(_SCHEMA[version:], start=version + 1):
+                conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {number}")
+
+    def profile_dir(self, profile_id: str) -> Path:
+        return self.root / "profiles" / profile_id
+
+    def user_data(self, profile_id: str) -> Path:
+        return self.profile_dir(profile_id) / "user-data"
+
+    @staticmethod
+    def _load(data: str) -> Profile:
+        raw = json.loads(data)
+        return Profile(**{k: v for k, v in raw.items() if k in _COLUMNS})
+
+    def add(self, profile: Profile) -> Profile:
+        profile.check()
+        try:
+            with self._db() as conn:
+                conn.execute(
+                    "INSERT INTO profiles (id, name, data) VALUES (?, ?, ?)",
+                    (profile.id, profile.name, json.dumps(asdict(profile))),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"a profile named {profile.name!r} already exists") from exc
+        self.user_data(profile.id).mkdir(parents=True, exist_ok=True)
+        return profile
+
+    def get(self, profile_id: str) -> Profile:
+        with self._db() as conn:
+            row = conn.execute("SELECT data FROM profiles WHERE id = ?", (profile_id,)).fetchone()
+        if row is None:
+            raise KeyError(profile_id)
+        return self._load(row[0])
+
+    def list(self, folder: str | None = None, tag: str | None = None) -> list[Profile]:
+        with self._db() as conn:
+            rows = conn.execute("SELECT data FROM profiles ORDER BY name COLLATE NOCASE").fetchall()
+        found = [self._load(r[0]) for r in rows]
+        if folder is not None:
+            found = [p for p in found if p.folder == folder]
+        if tag is not None:
+            found = [p for p in found if tag in p.tags]
+        return found
+
+    def update(self, profile: Profile) -> Profile:
+        profile.check()
+        moved = self._engine_changed(profile)
+        try:
+            with self._db() as conn:
+                changed = conn.execute(
+                    "UPDATE profiles SET name = ?, data = ? WHERE id = ?",
+                    (profile.name, json.dumps(asdict(profile)), profile.id),
+                ).rowcount
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"a profile named {profile.name!r} already exists") from exc
+        if not changed:
+            raise KeyError(profile.id)
+        if moved:
+            self._edit_record(profile.id, engine=profile.family)
+        return profile
+
+    def new_session(self, profile_id: str, session_id: str) -> None:
+        """Give the profile another sticky proxy session, and so another exit."""
+        self._edit_record(profile_id, session_id=session_id)
+
+    def _engine_changed(self, profile: Profile) -> bool:
+        """Whether the profile goes to the other kind of browser. Refused once it has
+        browsed: the data of one cannot be read by the other."""
+        old = self.get(profile.id)
+        if old.family == profile.family:
+            return False
+        folder = self.profile_dir(profile.id)
+        if old.last_used or (folder / "running.lock").exists():
+            raise ValueError(
+                "engine: this profile's cookies and history belong to its present browser; "
+                "make a new profile for the other one"
+            )
+        return True
+
+    def _edit_record(self, profile_id: str, **values) -> None:
+        """Change stealthmaven's own record of the profile, if it has made one yet."""
+        record = self.profile_dir(profile_id) / "profile.json"
+        if record.exists():
+            meta = json.loads(record.read_text(encoding="utf-8"))
+            record.write_text(json.dumps({**meta, **values}, indent=2), encoding="utf-8")
+
+    def delete(self, profile_id: str) -> None:
+        """Remove the profile and its browser data. Refused while it runs, and the profile
+        stays if its data does: cookies must not be left behind with nothing naming them."""
+        self.get(profile_id)
+        folder = self.profile_dir(profile_id)
+        if (folder / "running.lock").exists():
+            raise RuntimeError("the profile is running; stop it first")
+        going = folder.with_name(f"{profile_id}.deleting")
+        if folder.exists():
+            try:
+                # Fails while any file in it is open, before anything is lost.
+                self._patiently(lambda: folder.rename(going))
+            except OSError:
+                raise RuntimeError(
+                    "another program is using the profile's files; nothing was deleted, try again"
+                ) from None
+        if going.exists():
+            try:
+                self._patiently(lambda: shutil.rmtree(going))
+            except OSError:
+                raise RuntimeError(
+                    f"part of the browser data could not be deleted, in {going}; delete again"
+                ) from None
+        with self._db() as conn:
+            conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
+
+    @staticmethod
+    def _patiently(action, attempts: int = 5) -> None:
+        """An antivirus or a closing browser holds a file for a moment only."""
+        for left in reversed(range(attempts)):
+            try:
+                return action()
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(0.3)

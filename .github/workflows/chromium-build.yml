@@ -1,0 +1,324 @@
+# One Chromium build, cut into stages because a job may run for 6 hours at most. A stage
+# compiles for 4.5 hours, uploads the source tree with everything built so far, and the
+# next one carries on. Stages left over once the build is done are skipped.
+#
+# The recipe is ungoogled-chromium-windows itself, taken at a fixed commit.
+name: chromium-build
+
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        description: Compile jobs to run at once
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RECIPE: ungoogled-software/ungoogled-chromium-windows
+  RECIPE_COMMIT: 605b889833622c8886334b148c7719ddaef1b856  # 159.0.8154.112-1.1
+
+jobs:
+  stage-1:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: false
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-2:
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-3:
+    needs: stage-2
+    if: needs.stage-2.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-4:
+    needs: stage-3
+    if: needs.stage-3.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-5:
+    needs: stage-4
+    if: needs.stage-4.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-6:
+    needs: stage-5
+    if: needs.stage-5.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-7:
+    needs: stage-6
+    if: needs.stage-6.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-8:
+    needs: stage-7
+    if: needs.stage-7.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-9:
+    needs: stage-8
+    if: needs.stage-8.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+  stage-10:
+    needs: stage-9
+    if: needs.stage-9.outputs.finished == 'false'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE }}
+          ref: ${{ env.RECIPE_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Set the number of jobs, and names of this build's own
+        shell: bash
+        run: |
+          stage=.github/actions/stage/index.js
+          sed -i "s/'-j', '2'/'-j', '${{ inputs.jobs }}'/" "$stage"
+          sed -i "s/'build-artifact')/'build-artifact-j${{ inputs.jobs }}')/" "$stage"
+          sed -i "s/: 'chromium')/: 'chromium-j${{ inputs.jobs }}')/" "$stage"
+          grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
+          grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
+          grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      - uses: ./.github/actions/prepare
+      - id: stage
+        uses: ./.github/actions/stage
+        with:
+          finished: false
+          from_artifact: true
+      - name: The last stage has to finish the build
+        if: steps.stage.outputs.finished != 'true'
+        run: exit 1
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}

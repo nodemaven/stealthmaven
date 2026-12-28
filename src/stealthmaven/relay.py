@@ -102,6 +102,9 @@ class Relay:
         #: Client and upstream sockets in use, closed by stop().
         self._live: set[socket.socket] = set()
         self._closing = threading.Event()
+        #: Whether a port of this machine is to look closed to pages.
+        self._hidden = lambda port: False
+        self._port = 0
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -112,10 +115,21 @@ class Relay:
         server.listen(64)
         server.settimeout(0.5)
         self._server = server
+        self._port = server.getsockname()[1]
         thread = threading.Thread(target=self._accept_loop, name="stealthmaven-relay", daemon=True)
         thread.start()
         self._threads.append(thread)
-        return f"http://127.0.0.1:{server.getsockname()[1]}"
+        return self.url
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._port}"
+
+    def hide(self, hidden) -> None:
+        """Make ports of this machine look closed to pages when `hidden(port)` is true.
+        A page that scans this machine must not find out what runs the browser. The
+        relay's own port is always hidden."""
+        self._hidden = hidden
 
     def stop(self) -> None:
         """Stop listening and end every open tunnel now, so no authenticated upstream
@@ -209,6 +223,22 @@ class Relay:
         sock.settimeout(CONNECT_TIMEOUT)
         return sock
 
+    def _open_direct(self, host: str, port: int) -> socket.socket:
+        """A connection from this machine itself. To a hidden port it is a connection to
+        a port that really is closed, so that it fails the same way and as slowly."""
+
+        def hidden() -> bool:
+            return port == self._port or self._hidden(port)
+
+        if is_loopback(host) and hidden():
+            return self._open(host, _closed_port())
+        sock = self._open(host, port)
+        # A public name can point at this machine too.
+        if is_loopback(sock.getpeername()[0]) and not is_loopback(host) and hidden():
+            _close(sock)
+            raise ConnectionRefusedError("hidden port")
+        return sock
+
     def _open_upstream(self) -> socket.socket:
         with self._lock:
             self._dialing += 1
@@ -267,7 +297,7 @@ class Relay:
             return
         try:
             if self._upstream_addr is None or is_loopback(host):
-                upstream = self._open(host, port)
+                upstream = self._open_direct(host, port)
             else:
                 upstream = self._handshake(client, authority, host)
                 if upstream is None:
@@ -357,7 +387,7 @@ class Relay:
         upstream = None
         try:
             if self._upstream_addr is None or is_loopback(host):
-                upstream = self._open(target.hostname, target.port or 80)
+                upstream = self._open_direct(target.hostname, target.port or 80)
                 path = target.path or "/"
                 if target.query:
                     path += "?" + target.query
@@ -419,6 +449,13 @@ class Relay:
             self.bytes_down += down
             if host:
                 self._hosts[host] = self._hosts.get(host, 0) + up + down
+
+
+def _closed_port() -> int:
+    """A port nothing on this machine listens on."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def is_loopback(host: str) -> bool:

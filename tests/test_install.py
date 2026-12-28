@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -72,3 +73,29 @@ def test_over_stdio_only_protocol_messages_reach_stdout():
     assert proc.stdout == "protocol\n"
     for noise in ("library noise", "child noise", "raw noise"):
         assert noise in proc.stderr
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_missing_camoufox_is_reported_as_a_download(monkeypatch, missing):
+    class NotInstalled(Exception):
+        pass
+
+    said = []
+
+    def camoufox_path(download_if_missing=True):
+        if missing and not download_if_missing:
+            raise NotInstalled
+        said.append("browser")
+
+    def module(name, **values):
+        fake = types.ModuleType(name)
+        vars(fake).update(values)
+        monkeypatch.setitem(sys.modules, name, fake)
+
+    module("camoufox")
+    module("camoufox.exceptions", CamoufoxNotInstalled=NotInstalled)
+    module("camoufox.pkgman", camoufox_path=camoufox_path)
+    module("camoufox.fpgen_model", load_fpgen=lambda: said.append("data"))
+    monkeypatch.setattr(install, "on_download", said.append)
+    install.ensure_camoufox()
+    assert said == ([True, "browser", "data", False] if missing else ["browser"])
