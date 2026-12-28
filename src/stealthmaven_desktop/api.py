@@ -11,9 +11,11 @@ Routes are shaped like AdsPower's local API, so existing scripts port easily.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import secrets as token_bytes
+import sys
 import threading
 import time
 import traceback
@@ -24,11 +26,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import cookies as cookie_files
 from . import proxycheck
-from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets
+from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets, nodemaven_login
 from .runner import Runner
-from .store import Profile, Store, split_password
+from .store import Profile, Store, private_write, split_password
 
 STATIC = Path(__file__).parent / "ui"
+MAX_BODY = 20_000_000  # a cookie file of a long-used browser runs to several MB
 _EDITABLE = {f.name for f in fields(Profile)} - {
     "id",
     "created",
@@ -37,15 +40,18 @@ _EDITABLE = {f.name for f in fields(Profile)} - {
     "pinned_timezone",
     "pinned_locale",
 }
-_TYPES = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".svg": "image/svg+xml",
+_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "app.css": "text/css; charset=utf-8",
 }
 _ROUTE = re.compile(
-    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|cookies|check))?$"
+    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|cookies|check))?$"
 )
+
+
+def all_text(values: list) -> bool:
+    return all(isinstance(v, str) for v in values)
 
 
 class ApiError(Exception):
@@ -75,22 +81,40 @@ class Agent:
             raise ApiError(400, f"unknown fields: {', '.join(sorted(unknown))}")
         password = ""
         for key, value in body.items():
+            kind = list if key == "tags" else str
+            if not isinstance(value, kind) or (kind is list and not all_text(value)):
+                raise ApiError(
+                    400, f"{key}: expected {'a list of texts' if kind is list else 'text'}"
+                )
             if key == "proxy_url" and value:
-                value, password = split_password(value)
+                try:
+                    value, password = split_password(value)
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from None
             setattr(profile, key, value)
         return password
+
+    @staticmethod
+    def engines() -> dict:
+        """Which browsers a profile can use here. Firefox comes with an extra package."""
+        firefox = importlib.util.find_spec("camoufox") is not None
+        return {"patchright": True, "chrome": True, "camoufox": firefox}
 
     def create(self, body: dict) -> dict:
         if "name" not in body:
             raise ApiError(400, "name is required")
-        profile = Profile(name=body["name"])
+        profile = Profile(name="")
         password = self._apply(profile, body)
         try:
             self.store.add(profile)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         if password:
-            self.secrets.set(Secrets.proxy_key(profile.id), password)
+            try:
+                self.secrets.set(Secrets.proxy_key(profile.id), password)
+            except RuntimeError as exc:
+                self.store.delete(profile.id)  # it could never log in to its proxy
+                raise ApiError(500, str(exc)) from None
         return self._view(profile)
 
     def get(self, profile_id: str) -> dict:
@@ -98,17 +122,28 @@ class Agent:
 
     def update(self, profile_id: str, body: dict) -> dict:
         profile = self._profile(profile_id)
+        before = profile.proxy_url
+        source = (profile.proxy_kind, profile.country, profile.proxy_url)
         password = self._apply(profile, body)
+        if source != (profile.proxy_kind, profile.country, profile.proxy_url):
+            self._unpin(profile)  # another proxy exits elsewhere on purpose
         try:
             self.store.update(profile)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         if password:
-            self.secrets.set(Secrets.proxy_key(profile.id), password)
+            try:
+                self.secrets.set(Secrets.proxy_key(profile.id), password)
+            except RuntimeError as exc:
+                raise ApiError(500, str(exc)) from None
+        elif profile.proxy_url != before:
+            # The saved password belongs to the old proxy and must not go to another one.
+            self.secrets.delete(Secrets.proxy_key(profile.id))
         return self._view(profile)
 
     def delete(self, profile_id: str) -> dict:
         self._profile(profile_id)
+        self.runner.status(profile_id)  # clears a lock a crash left behind
         try:
             self.store.delete(profile_id)
         except RuntimeError as exc:
@@ -116,12 +151,19 @@ class Agent:
         self.secrets.delete(Secrets.proxy_key(profile_id))
         return {"deleted": profile_id}
 
-    def start(self, profile_id: str) -> dict:
+    def start(self, profile_id: str, body: dict) -> dict:
         self._profile(profile_id)
         try:
-            return self.runner.start(profile_id)
+            state = self.runner.start(profile_id, cdp=body.get("cdp") is True)
         except RuntimeError as exc:
             raise ApiError(409, str(exc)) from exc
+        if state["state"] != "running":
+            raise ApiError(502, state["error"])
+        return state
+
+    def status(self, profile_id: str) -> dict:
+        self._profile(profile_id)
+        return self.runner.status(profile_id)
 
     def stop(self, profile_id: str) -> dict:
         self._profile(profile_id)
@@ -131,9 +173,23 @@ class Agent:
     def repin(self, profile_id: str) -> dict:
         """Forget the pinned exit: the next start pins whatever exit it gets."""
         profile = self._profile(profile_id)
-        profile.pinned_country = profile.pinned_timezone = profile.pinned_locale = ""
+        self._unpin(profile)
         self.store.update(profile)
         return self._view(profile)
+
+    @staticmethod
+    def _unpin(profile: Profile) -> None:
+        profile.pinned_country = profile.pinned_timezone = profile.pinned_locale = ""
+
+    def new_exit(self, profile_id: str) -> dict:
+        """Ask the proxy for another exit from the next start on, for one that is gone."""
+        from stealthmaven.proxy import new_session_id
+
+        self._profile(profile_id)
+        if self.runner.status(profile_id)["state"] != "stopped":
+            raise ApiError(409, "the profile is running; stop it first")
+        self.store.new_session(profile_id, new_session_id())
+        return self.repin(profile_id)
 
     def cookies(self, profile_id: str, body: dict) -> dict:
         """Queue cookies from a file's text; the profile's next start puts them in."""
@@ -161,12 +217,12 @@ class Agent:
             login, password = body.get("login", ""), body.get("password", "")
             if not (isinstance(login, str) and isinstance(password, str) and login and password):
                 raise ApiError(400, "login and password are required")
-            self.secrets.set(NODEMAVEN_LOGIN, login.strip())
-            self.secrets.set(NODEMAVEN_PASSWORD, password.strip())
-        configured = bool(
-            self.secrets.get(NODEMAVEN_LOGIN) and self.secrets.get(NODEMAVEN_PASSWORD)
-        )
-        return {"configured": configured}
+            try:
+                self.secrets.set(NODEMAVEN_LOGIN, login.strip())
+                self.secrets.set(NODEMAVEN_PASSWORD, password.strip())
+            except RuntimeError as exc:
+                raise ApiError(500, str(exc)) from None
+        return {"configured": all(nodemaven_login(self.secrets))}
 
     def _profile(self, profile_id: str) -> Profile:
         try:
@@ -176,11 +232,13 @@ class Agent:
 
 
 def _log_error(root: Path, method: str, path: str) -> None:
-    """The current exception, for `agent.log`. Request bodies are left out: they can
-    carry a password."""
+    """Where the current exception came from, for `agent.log`. Request bodies are left out
+    and so is the exception's message: both can carry a password."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(Path(root) / "agent.log", "a", encoding="utf-8") as log:
-        log.write(f"{stamp} {method} {path}\n{traceback.format_exc()}\n")
+        kind, _, frames = sys.exc_info()
+        where = "".join(traceback.format_tb(frames))
+        log.write(f"{stamp} {method} {path}\n{where}{kind.__name__}\n\n")
 
 
 def _handler(agent: Agent, token: str):
@@ -207,6 +265,9 @@ def _handler(agent: Agent, token: str):
             port = self.server.server_address[1]
             host = self.headers.get("Host", "")
             if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return False
+            # A page of another site can still request a file, as a script or an image.
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
                 return False
             origin = self.headers.get("Origin")
             return origin is None or origin in (
@@ -235,9 +296,15 @@ def _handler(agent: Agent, token: str):
             return self._json(200, result)
 
         def _body(self) -> dict:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > 1_000_000:
-                raise ApiError(413, "request too large")
+            text = self.headers.get("Content-Length") or "0"
+            if not text.isdecimal():
+                raise ApiError(400, "bad Content-Length")
+            length = int(text)
+            if length > MAX_BODY:
+                # Read off, so that the answer is not lost to a reset connection.
+                while length > 0 and (chunk := self.rfile.read(min(length, 1 << 20))):
+                    length -= len(chunk)
+                raise ApiError(413, f"request larger than {MAX_BODY // 1_000_000} MB")
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 data = json.loads(raw or b"{}")
@@ -254,6 +321,8 @@ def _handler(agent: Agent, token: str):
                     return agent.list(q)
                 if method == "POST":
                     return agent.create(body or {})
+            elif path == "/api/v1/engines" and method == "GET":
+                return agent.engines()
             elif path == "/api/v1/settings/nodemaven":
                 if method in ("GET", "POST"):
                     return agent.nodemaven(body if method == "POST" else None)
@@ -266,21 +335,25 @@ def _handler(agent: Agent, token: str):
                         return agent.update(pid, body or {})
                     if method == "DELETE":
                         return agent.delete(pid)
-                elif method == "POST" and action in ("start", "stop", "repin", "check"):
+                elif method == "POST" and action == "start":
+                    return agent.start(pid, body or {})
+                elif method == "POST" and action == "new-exit":
+                    return agent.new_exit(pid)
+                elif method == "POST" and action in ("stop", "repin", "check"):
                     return getattr(agent, action)(pid)
                 elif method == "POST" and action == "cookies":
                     return agent.cookies(pid, body or {})
                 elif method == "GET" and action == "status":
-                    return agent.runner.status(pid)
+                    return agent.status(pid)
             raise ApiError(404, "no such route")
 
         def _static(self, path: str) -> None:
-            name = "index.html" if path in ("", "/") else path.lstrip("/")
-            target = (STATIC / name).resolve()
-            if STATIC.resolve() not in target.parents or not target.is_file():
+            # A fixed list: the path is never turned into a file name, so it cannot point
+            # anywhere, a network share included.
+            name = "index.html" if path in ("", "/") else path[1:]
+            if name not in _FILES:
                 return self._json(404, {"error": "not found"})
-            kind = _TYPES.get(target.suffix, "application/octet-stream")
-            self._send(200, target.read_bytes(), kind)
+            self._send(200, (STATIC / name).read_bytes(), _FILES[name])
 
         def do_GET(self):
             self._dispatch("GET")
@@ -304,7 +377,7 @@ class ApiServer:
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self.info = Path(root) / "api.json"
-        self.info.write_text(json.dumps({"port": self.port, "token": self.token}), encoding="utf-8")
+        private_write(self.info, json.dumps({"port": self.port, "token": self.token}))
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
     @property

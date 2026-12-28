@@ -69,7 +69,8 @@ function proxyText(p) {
 function stateCell(p) {
   const s = p.status || { state: "stopped" };
   const state = busy.has(p.id) && s.state === "stopped" ? "starting" : s.state;
-  return el("td", { class: `state ${state}` }, state, s.error ? el("small", {}, s.error) : null);
+  const note = s.error || (state === "installing" ? "downloading the browser, once per computer" : null);
+  return el("td", { class: `state ${state}` }, state, note ? el("small", {}, note) : null);
 }
 
 function matches(p, query) {
@@ -85,7 +86,7 @@ function render() {
   const body = $("#profiles tbody");
   body.replaceChildren(
     ...rows.map((p) => {
-      const running = p.status && p.status.state === "running";
+      const running = p.status && p.status.state !== "stopped";  // or on its way
       const working = busy.has(p.id);
       return el(
         "tr",
@@ -101,14 +102,17 @@ function render() {
           "td",
           { class: "actions" },
           running
-            ? el("button", { onclick: () => stop(p), disabled: working ? "" : null }, "Stop")
+            ? el("button", { onclick: () => stop(p) }, p.status.state === "running" ? "Stop" : "Cancel")
             : el("button", { class: "primary", onclick: () => start(p), ...(working ? { disabled: "" } : {}) }, "Start"),
           el("button", { class: "ghost", title: "Where the proxy exits, and how fast", onclick: () => checkProxy(p) }, "Check"),
           el("label", { class: "ghost file", title: "Import cookies (JSON or cookies.txt)" }, "Cookies",
             el("input", { type: "file", accept: ".json,.txt", onchange: (e) => importCookies(p, e) })),
           el("button", { class: "ghost", onclick: () => openEdit(p), ...(running ? { disabled: "" } : {}) }, "Edit"),
           p.pinned_country
-            ? el("button", { class: "ghost", title: "Forget the pinned exit", onclick: () => repin(p) }, "Re-pin")
+            ? el("button", { class: "ghost", title: "Accept the country the exit is in now", onclick: () => repin(p) }, "Re-pin")
+            : null,
+          p.pinned_country && (p.proxy_kind === "nodemaven" || p.proxy_url.includes("{session}"))
+            ? el("button", { class: "ghost", title: "Ask the proxy for another exit", onclick: () => newExit(p), ...(running ? { disabled: "" } : {}) }, "New exit")
             : null,
           el("button", { class: "ghost", onclick: () => remove(p), ...(running ? { disabled: "" } : {}) }, "Delete")
         )
@@ -143,8 +147,7 @@ async function start(p) {
   busy.add(p.id);
   render();
   try {
-    const s = await api("POST", `/api/v1/profiles/${p.id}/start`);
-    if (s.state !== "running") toast(s.error || `could not start: ${s.state}`);
+    await api("POST", `/api/v1/profiles/${p.id}/start`);
   } catch (e) {
     toast(e.message);
   } finally {
@@ -190,6 +193,12 @@ async function repin(p) {
   refresh();
 }
 
+async function newExit(p) {
+  if (!confirm(`Give "${p.name}" another exit address? The site will see it come from a new place.`)) return;
+  try { await api("POST", `/api/v1/profiles/${p.id}/new-exit`); } catch (e) { toast(e.message); }
+  refresh();
+}
+
 async function remove(p) {
   if (!confirm(`Delete "${p.name}" and its browser data (cookies, history)? This cannot be undone.`)) return;
   try { await api("DELETE", `/api/v1/profiles/${p.id}`); toast(`Deleted ${p.name}`); } catch (e) { toast(e.message); }
@@ -229,9 +238,8 @@ function formBody(f) {
     locale: f.locale.value.trim(),
     notes: f.notes.value,
   };
-  // A URL is only sent when it is set: an unchanged one keeps the saved password.
-  if (f.proxy_kind.value === "custom" && f.proxy_url.value.trim()) body.proxy_url = f.proxy_url.value.trim();
-  if (f.proxy_kind.value !== "custom") body.proxy_url = "";
+  // An unchanged URL keeps the saved password.
+  body.proxy_url = f.proxy_kind.value === "custom" ? f.proxy_url.value.trim() : "";
   return body;
 }
 
@@ -274,10 +282,15 @@ async function settingsLabel() {
   }
 }
 
-// CSV: a header row with any of name, folder, tags, country, proxy, engine, notes.
+// The names people see, and the ones profiles are saved with.
+const ENGINE_NAMES = { chromium: "patchright", chrome: "chrome", firefox: "camoufox" };
+
+// CSV: a header row with any of name, folder, tags, country, proxy, engine, timezone,
+// locale, notes. Excel separates columns with ";" in many countries: the header tells.
 // Tags are separated by ";" inside a cell.
 function parseCsv(text) {
   const rows = [];
+  const comma = text.split(/\r?\n/, 1)[0].includes(";") ? ";" : ",";
   let row = [], cell = "", quoted = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -286,7 +299,7 @@ function parseCsv(text) {
       else if (c === '"') quoted = false;
       else cell += c;
     } else if (c === '"') quoted = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === comma) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && text[i + 1] === "\n") i++;
       row.push(cell); rows.push(row); row = []; cell = "";
@@ -309,8 +322,10 @@ $("#csv").addEventListener("change", async (event) => {
   for (const r of rows.slice(1)) {
     const v = Object.fromEntries(head.map((h, i) => [h, (r[i] || "").trim()]));
     const body = { name: v.name, folder: v.folder || "", notes: v.notes || "" };
+    if (v.timezone) body.timezone = v.timezone;
+    if (v.locale) body.locale = v.locale;
     if (v.tags) body.tags = v.tags.split(";").map((t) => t.trim()).filter(Boolean);
-    if (v.engine) body.engine = v.engine;
+    if (v.engine) body.engine = ENGINE_NAMES[v.engine.toLowerCase()] || v.engine;
     if (v.proxy) { body.proxy_kind = "custom"; body.proxy_url = v.proxy; }
     else if (v.country) { body.proxy_kind = "nodemaven"; body.country = v.country.toLowerCase(); }
     try { await api("POST", "/api/v1/profiles", body); made++; }
@@ -329,6 +344,20 @@ $("#form-profile").proxy_kind.addEventListener("change", showProxyFields);
 $("#search").addEventListener("input", render);
 $("#folder-filter").addEventListener("change", render);
 
+async function markEngines() {
+  try {
+    const available = await api("GET", "/api/v1/engines");
+    for (const option of $("#form-profile").engine.options) {
+      if (available[option.value]) continue;
+      option.disabled = true;
+      option.textContent += " - not included here";
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
 refresh();
 settingsLabel();
+markEngines();
 setInterval(refresh, 3000);

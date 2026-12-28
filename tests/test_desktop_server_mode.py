@@ -6,7 +6,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from stealthmaven_desktop.child import leave_client_pages_alone, wait_until_closed
+from stealthmaven_desktop.child import wait_until_closed
 
 CLIENT = """
 import json, sys
@@ -49,7 +49,6 @@ def test_a_scripts_pages_load_once_and_carry_client_hints(tmp_path, monkeypatch)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     with launch(lookup=False, cdp_port=0, screen=(1920, 1080)) as browser:
-        leave_client_pages_alone(browser)
         stop = tmp_path / "stop"
         cmd = [sys.executable, "-c", CLIENT, browser.cdp_websocket, url]
         client = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

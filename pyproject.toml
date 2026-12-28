@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stealthmaven"
-version = "0.1.6"
+version = "0.2.0"
 description = "Open-source multi-accounting browser: many profiles, each with its own proxy and an identity that matches its exit. Desktop app, local API, MCP and a Python library."
 readme = "README.md"
 license = "MIT"

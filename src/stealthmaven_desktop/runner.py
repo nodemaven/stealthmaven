@@ -16,6 +16,8 @@ from .keystore import Secrets, nodemaven_login
 from .store import Store
 
 START_TIMEOUT = 120.0
+#: For the first start on a machine, which downloads the browser.
+INSTALL_TIMEOUT = 3600.0
 
 
 def born(pid: int) -> str:
@@ -67,6 +69,8 @@ class Runner:
         self.secrets = secrets
         self.lookup = lookup
         self._procs: dict[str, subprocess.Popen] = {}
+        #: Why the last start of a profile failed, shown until the next one.
+        self._failures: dict[str, str] = {}
         #: Held while a lock file is judged, taken or cleared: requests come in threads.
         self._locks = threading.RLock()
 
@@ -105,13 +109,15 @@ class Runner:
 
     def status(self, profile_id: str) -> dict:
         lock, status, _ = self._paths(profile_id)
+        why = self._failures.get(profile_id)
+        stopped = {"state": "stopped", **({"error": why} if why else {})}
         with self._locks:
             if not lock.exists():
-                return {"state": "stopped"}
+                return stopped
             if not self._owner(lock):
                 lock.unlink(missing_ok=True)  # left behind by a crash
                 status.unlink(missing_ok=True)
-                return {"state": "stopped"}
+                return stopped
         try:
             return json.loads(status.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -136,13 +142,21 @@ class Runner:
             env["SMD_PROXY_PASSWORD"] = self.secrets.get(Secrets.proxy_key(profile_id)) or ""
         return env
 
-    def start(self, profile_id: str, timeout: float = START_TIMEOUT) -> dict:
-        """Start the profile and wait until its browser is up. Refused if it runs."""
+    def start(self, profile_id: str, timeout: float = START_TIMEOUT, cdp: bool = False) -> dict:
+        """Start the profile and wait until its browser is up. Refused if it runs. `cdp`
+        opens its DevTools port, which has no password: only when a script asked for it."""
         self._reserve(profile_id)
+        self._failures.pop(profile_id, None)
+        state = self._start(profile_id, timeout, cdp)
+        if state["state"] != "running":
+            self._failures[profile_id] = state["error"]
+        return state
+
+    def _start(self, profile_id: str, timeout: float, cdp: bool) -> dict:
         lock, status, _ = self._paths(profile_id)
         proc = None
         try:
-            proc = self._spawn(profile_id)
+            proc = self._spawn(profile_id, cdp)
             with self._locks:
                 owner = {"pid": proc.pid, "born": born(proc.pid)}
                 lock.write_text(json.dumps(owner), encoding="utf-8")
@@ -152,28 +166,42 @@ class Runner:
             lock.unlink(missing_ok=True)
             raise
         self._procs[profile_id] = proc
-        deadline = time.monotonic() + timeout
+        began = time.monotonic()
+        deadline, installing = began + timeout, False
         while time.monotonic() < deadline:
             state = self.status(profile_id)
+            if (state["state"] == "installing") != installing:
+                installing = not installing
+                deadline = time.monotonic() + (INSTALL_TIMEOUT if installing else timeout)
             if state["state"] in ("running", "failed", "moved"):
                 if state["state"] != "running":
                     proc.wait(10)
                 return state
             if proc.poll() is not None:
-                # It takes its lock along when it ends, so read what it left behind directly.
-                try:
-                    return json.loads(status.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    return {
-                        "state": "failed",
-                        "error": "the browser process ended at start; see child.log in the "
-                        "profile folder",
-                    }
+                return self._last_words(profile_id)
             time.sleep(0.25)
         self.stop(profile_id)
-        return {"state": "failed", "error": f"the browser did not start within {timeout:.0f} s"}
+        what = "download" if installing else "start"
+        waited = time.monotonic() - began
+        return {"state": "failed", "error": f"the browser did not {what} within {waited:.0f} s"}
 
-    def _spawn(self, profile_id: str) -> subprocess.Popen:
+    def _last_words(self, profile_id: str) -> dict:
+        """What a child that ended during its start left behind; its lock went with it."""
+        _, status, _ = self._paths(profile_id)
+        try:
+            state = json.loads(status.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if state.get("state") in ("failed", "moved"):
+            return state
+        if profile_id not in self._procs:
+            return {"state": "failed", "error": "the start was cancelled"}
+        return {
+            "state": "failed",
+            "error": "the browser process ended at start; see child.log in the profile folder",
+        }
+
+    def _spawn(self, profile_id: str, cdp: bool = False) -> subprocess.Popen:
         launcher = (
             [sys.executable, "child"]
             if getattr(sys, "frozen", False)
@@ -186,13 +214,24 @@ class Runner:
             "--profile",
             profile_id,
         ]
+        if cdp:
+            cmd.append("--cdp")
         if not self.lookup:
             cmd.append("--no-lookup")
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         env = self._env(profile_id)
         try:
             with open(self.store.profile_dir(profile_id) / "child.log", "ab") as log:
-                return subprocess.Popen(cmd, env=env, stdout=log, stderr=log, creationflags=flags)
+                # Python looks for modules in the current folder first, which for this app
+                # may be anything, such as Downloads.
+                return subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=log,
+                    stderr=log,
+                    creationflags=flags,
+                    cwd=self.store.root,
+                )
         except OSError as exc:
             raise RuntimeError(
                 f"could not start {Path(cmd[0]).name}: {exc.strerror or exc}. If the file is gone, "
@@ -215,9 +254,9 @@ class Runner:
                 proc.kill()
                 proc.wait(10)
             elif sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(owner["pid"])], capture_output=True
-                )
+                system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+                kill = [str(system / "taskkill.exe"), "/F", "/T", "/PID", str(owner["pid"])]
+                subprocess.run(kill, capture_output=True)
             else:
                 os.kill(owner["pid"], signal.SIGKILL)
         self.status(profile_id)  # clears what a killed child left

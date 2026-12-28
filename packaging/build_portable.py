@@ -30,7 +30,9 @@ WHEELS = HERE / "build" / "wheels"
 PYTHON_ZIP = "python-3.13.17-embed-amd64.zip"
 PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
 TARGET = ["--python-version", "3.13", "--platform", "win_amd64", "--implementation", "cp"]
-PINNED = ["pywebview==6.2.1", "patchright==1.64.4", "keyring==25.7.0", "nodemaven==0.1.7"]
+#: Every package that goes in, by version and hash (see the first lines of each file).
+LOCKED = HERE / "requirements.txt"
+BUILT = HERE / "requirements-build.txt"
 
 START = '@start "" "%~dp0python\\pythonw.exe" -m stealthmaven_desktop %*\r\n'
 MCP = '@"%~dp0python\\python.exe" -m stealthmaven_desktop mcp\r\n'
@@ -54,12 +56,14 @@ def main(archive: str) -> None:
     (OUT / "python" / "python313._pth").write_text("python313.zip\n.\n../app\n", encoding="ascii")
 
     # proxy_tools, which pywebview needs, is published as source only: built here first.
-    local = [str(PROJECT), "proxy_tools==0.1.0"]
-    pip("wheel", "-q", "--use-pep517", "--no-deps", "-w", str(WHEELS), *local)
-    pip(
-        "install", "-q", "--only-binary=:all:", *TARGET, "--find-links", str(WHEELS),
-        "--target", str(OUT / "app"), *PINNED, *map(str, WHEELS.glob("stealthmaven*.whl")),
-    )  # fmt: skip
+    wheel = ["wheel", "-q", "--use-pep517", "--no-deps", "-w", str(WHEELS)]
+    pip(*wheel, str(PROJECT))
+    pip(*wheel, "--require-hashes", "-r", str(BUILT))
+    install = ["install", "-q", "--only-binary=:all:", *TARGET, "--target", str(OUT / "app")]
+    # Older pips compare a package's Python with the one running this script.
+    install.append("--ignore-requires-python")
+    pip(*install, "--no-deps", "--require-hashes", "-r", str(LOCKED))
+    pip(*install, "--no-deps", *map(str, WHEELS.glob("*.whl")))
     # pip's launchers are unsigned executables nobody here runs.
     shutil.rmtree(OUT / "app" / "bin", ignore_errors=True)
     shutil.rmtree(OUT / "app" / "Scripts", ignore_errors=True)

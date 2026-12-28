@@ -14,10 +14,13 @@ has, a `Browser` has too.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 import tempfile
 import time
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -80,6 +83,12 @@ class Browser:
         for page in self.context.pages:
             self._override.install(page)
         self.context.on("page", self._override.on_page)
+
+    @property
+    def local_ports(self) -> list[int]:
+        """Ports this browser and its relay listen on, on 127.0.0.1."""
+        ends = [self.cdp_endpoint, self._relay.url if self._relay else None]
+        return [urlsplit(end).port for end in ends if end]
 
     def traffic(self) -> dict:
         """Bytes through the proxy so far, both ways, and per target host."""
@@ -168,11 +177,25 @@ def wait_for_voices(context, timeout: float = 5.0) -> None:
         )
 
 
-def wants_voices(channel: str | None) -> bool:
+#: Parts of the path of an installed Google Chrome or Microsoft Edge, by system.
+_BRANDED = (
+    "google/chrome",
+    "google chrome.app",
+    "google-chrome",
+    "microsoft/edge",
+    "microsoft edge.app",
+    "microsoft-edge",
+)
+
+
+def wants_voices(channel: str | None, executable_path: str | None = None) -> bool:
     """Whether a launch on `channel` gets the voices extension: the bundled
-    Chromium (no channel, or "chromium") and `executable_path` builds do. Google
+    Chromium (no channel, or "chromium") and other `executable_path` builds do. Google
     Chrome lists these voices itself, and Microsoft Edge lists its own and none of
     Google's, so adding them there would make the list match neither browser."""
+    path = str(executable_path or "").replace("\\", "/").lower()
+    if any(part in path for part in _BRANDED):
+        return False
     return not channel or channel == "chromium"
 
 
@@ -245,6 +268,9 @@ def launch(
     screen="auto",
     cdp_port: int | None = None,
     session_tag: str = NODEMAVEN_SESSION_TAG,
+    sandbox: bool | None = None,
+    accept_exit: Callable[[geo.Exit], None] | None = None,
+    hide_port: Callable[[int], bool] | None = None,
 ) -> Browser:
     """Start a browser.
 
@@ -275,6 +301,13 @@ def launch(
     session_tag: NodeMaven only: what every gateway session id starts with, so the
         account's traffic shows what made it: lowercase letters and digits, at most
         24 (ValueError otherwise). A named profile keeps the tag it was made with.
+    sandbox: Chromium only. Chromium's own sandbox around page processes. By default on
+        Windows and macOS; off on Linux, where it cannot start for root and in many
+        containers - pass True there if yours allows it.
+    accept_exit: called with the exit once it is known and before the browser starts;
+        what it raises ends the launch, so no page is asked through a wrong exit.
+    hide_port: called with a port of this machine that a page asks for; True makes it
+        look closed. The browser's own DevTools port and proxy port always do.
     """
     extra = _check_engine(engine, channel, args)
     size, port, extra = _chromium_options(engine, screen, headless, cdp_port, extra)
@@ -297,6 +330,7 @@ def launch(
         # first one does not answer; a named profile keeps the exit it was made on.
         retries = LOOKUP_ATTEMPTS if (lookup and not profile and source and source.sticky) else 1
         relay, browser_proxy, found = _open_exit(source, session_id, lookup, retries)
+        _before_start(relay, found, accept_exit, port, hide_port)
         ident = identity.build(found, timezone=timezone, locale=locale)
         if engine == "camoufox":
             context, pw = _start_camoufox(
@@ -305,7 +339,15 @@ def launch(
         else:
             seed_prefs(user_data, _merge(ident.prefs(), theme_prefs()))
             context, pw, override = _start(
-                user_data, browser_proxy, ident, extra, headless, channel, executable_path, size
+                user_data,
+                browser_proxy,
+                ident,
+                extra,
+                headless,
+                channel,
+                executable_path,
+                size,
+                sys.platform != "linux" if sandbox is None else sandbox,
             )
     except BaseException:
         if relay is not None:
@@ -320,6 +362,13 @@ def launch(
     if port:
         _attach_cdp(browser, port)
     return browser
+
+
+def _before_start(relay, found, accept_exit, port, hide_port) -> None:
+    if found and accept_exit:
+        accept_exit(found)
+    if relay is not None:
+        relay.hide(lambda asked: asked == port or bool(hide_port and hide_port(asked)))
 
 
 def _chromium_options(engine, screen, headless, cdp_port, extra):
@@ -473,6 +522,13 @@ FIREFOX_PREFS = {
 }
 
 
+def browser_env() -> dict[str, str]:
+    """This process's environment without the proxy logins: every page process and every
+    program opened from the browser would inherit them."""
+    secret = ("NODEMAVEN_", "STEALTHMAVEN_PROXY", "IPINFO_TOKEN")
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(secret)}
+
+
 def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
     try:
         from camoufox.sync_api import NewBrowser
@@ -481,6 +537,8 @@ def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
         raise RuntimeError(
             'the camoufox engine needs: pip install "stealthmaven[camoufox]"'
         ) from exc
+    if not executable_path:
+        install.ensure_camoufox()
     pw = sync_playwright().start()
     try:
         with warnings.catch_warnings():
@@ -498,6 +556,7 @@ def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
                 executable_path=executable_path,
                 firefox_user_prefs=FIREFOX_PREFS,
                 i_know_what_im_doing=True,
+                env=browser_env(),
             )
     except BaseException:
         pw.stop()
@@ -505,7 +564,17 @@ def _start_camoufox(user_data, browser_proxy, ident, headless, executable_path):
     return context, pw
 
 
-def _start(user_data, browser_proxy, ident, extra, headless, channel, executable_path, size=None):
+def _start(
+    user_data,
+    browser_proxy,
+    ident,
+    extra,
+    headless,
+    channel,
+    executable_path,
+    size=None,
+    sandbox=False,
+):
     from patchright.sync_api import sync_playwright
 
     pw = sync_playwright().start()
@@ -525,7 +594,7 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             # on each page (useragent.py says why both).
             override = useragent.override_for(pw, channel, executable_path, browser_proxy)
             extra = extra + screens.switches(size) + [f"--user-agent={override['userAgent']}"]
-        voices = wants_voices(channel)
+        voices = wants_voices(channel, executable_path)
         if voices:
             extra = with_voices(extra)
         context = pw.chromium.launch_persistent_context(
@@ -538,6 +607,8 @@ def _start(user_data, browser_proxy, ident, extra, headless, channel, executable
             timezone_id=ident.timezone,
             geolocation=ident.geolocation,
             args=ident.launch_args() + extra,
+            chromium_sandbox=sandbox,
+            env=browser_env(),
         )
         if voices:
             wait_for_voices(context)

@@ -57,10 +57,18 @@ class Secrets:
         self.backend = backend
 
     def get(self, key: str) -> str | None:
-        return self.backend.get_password(SERVICE, key)
+        try:
+            return self.backend.get_password(SERVICE, key)
+        except Exception:  # noqa: BLE001 - a server may have no keyring: nothing is saved there
+            return None
 
     def set(self, key: str, value: str) -> None:
-        self.backend.set_password(SERVICE, key, value)
+        try:
+            self.backend.set_password(SERVICE, key, value)
+        except Exception as exc:  # noqa: BLE001 - each system raises errors of its own
+            raise RuntimeError(
+                f"the system keyring did not save the password ({type(exc).__name__})"
+            ) from None
 
     def delete(self, key: str) -> None:
         try:

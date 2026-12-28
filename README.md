@@ -13,7 +13,7 @@ by <a href="https://nodemaven.com/?utm_source=github&utm_medium=readme&utm_campa
 
 </div>
 
-Every profile is a browser of its own: separate cookies and history, its own proxy,
+Every profile is a browser of its own: separate cookies, tabs and history, its own proxy,
 and a timezone, language and location taken from where that proxy really exits. WebRTC
 stays inside the proxy. Profiles run side by side, by hand or from a script.
 
@@ -46,13 +46,16 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
 ## Profiles
 
 - **Browsers**: the bundled Chromium, the Google Chrome installed on the machine, or
-  Firefox through Camoufox (`pip install "stealthmaven[camoufox]"`).
+  Firefox through Camoufox (`pip install "stealthmaven[camoufox]"`; not in the Windows
+  folder). Extensions from the web store are not supported yet.
 - **Proxies**: NodeMaven by country, with a sticky session per profile; any HTTP proxy
   with a login; SOCKS5 without a login, with a fixed timezone and language.
 - **Exit check**: where the profile's proxy exits and how fast, before you start it. A
-  profile remembers the country of its first exit and refuses to start in another one.
+  profile remembers the country of its first exit, and its browser does not open in another
+  one. The country only: the address and the city can change. A SOCKS5 exit is not checked.
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV with a `name`
-  column and any of `folder`, `tags`, `country`, `proxy`, `engine`, `notes`.
+  column and any of `folder`, `tags`, `country`, `proxy`, `engine` (`chromium`, `chrome`,
+  `firefox`), `timezone`, `locale`, `notes`.
 - **Secrets**: proxy passwords go to the system keyring, never to the app's files.
   Cookies queued for import wait in the profile's folder, unencrypted, until its next
   start.
@@ -72,17 +75,22 @@ home = os.path.join(os.environ["LOCALAPPDATA"], "stealthmaven-desktop")
 info = json.load(open(os.path.join(home, "api.json")))
 
 
-def call(method, path):
+# Straight to this computer: a system proxy would be handed the token.
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call(method, path, body=None):
     request = urllib.request.Request(
         f"http://127.0.0.1:{info['port']}/api/v1/{path}",
         method=method,
+        data=json.dumps(body).encode() if body else None,
         headers={"Authorization": f"Bearer {info['token']}"},
     )
-    return json.load(urllib.request.urlopen(request))
+    return json.load(direct.open(request))
 
 
 profile = call("GET", "profiles")["profiles"][0]
-started = call("POST", f"profiles/{profile['id']}/start")
+started = call("POST", f"profiles/{profile['id']}/start", {"cdp": True})
 with sync_playwright() as p:
     page = p.chromium.connect_over_cdp(started["cdp_ws"]).contexts[0].new_page()
     page.goto("https://example.com")
@@ -93,14 +101,20 @@ call("POST", f"profiles/{profile['id']}/stop")
 |---|---|
 | `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data |
-| `POST /api/v1/profiles/<id>/start`, `/stop` | start returns the DevTools endpoint |
-| `GET /api/v1/profiles/<id>/status` | `stopped`, `starting`, `running` |
+| `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
+| `GET /api/v1/profiles/<id>/status` | `stopped`, `starting`, `installing` (the first start downloads the browser), `running` |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
-| `POST /api/v1/profiles/<id>/repin` | accept a new exit country |
+| `POST /api/v1/profiles/<id>/repin` | accept the country the exit is in now |
+| `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit |
 
 Connect with patchright: stock Playwright and Puppeteer drive the browser too, but
 announce themselves in ways detectors read. Firefox profiles have no DevTools endpoint.
+
+A DevTools endpoint has no password. While a profile started with `cdp` runs, any program
+on the computer can control it; a profile started from the window has no such port. Each
+running profile also uses a local proxy port, through which programs on the computer can
+reach the internet by that profile's proxy. Web pages cannot see either port.
 
 ## AI agents (MCP)
 

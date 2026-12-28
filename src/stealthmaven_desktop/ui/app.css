@@ -35,7 +35,7 @@ td.actions button { padding: 4px 8px; margin-left: 4px; }
 .tag { display: inline-block; padding: 1px 6px; margin: 1px 2px 1px 0; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; }
 .state { font-weight: 600; }
 .state.running { color: var(--ok); }
-.state.starting { color: var(--warn); }
+.state.starting, .state.installing { color: var(--warn); }
 .state.failed, .state.moved { color: var(--bad); }
 .state small { display: block; font-weight: 400; color: var(--muted); max-width: 260px; }
 .empty { color: var(--muted); text-align: center; padding: 40px; }

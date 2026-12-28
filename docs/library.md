@@ -74,6 +74,9 @@ client hints stay the browser's own. On a desktop the real screen is left alone.
 `screen=(1600, 900)` gives that screen on any machine - and with it the
 headless mode, so no window - and `screen=None` turns this off.
 
+Pages run in Chromium's own sandbox on Windows and macOS. On Linux it is off, because it
+cannot start for root or in many containers; `launch(sandbox=True)` turns it on there.
+
 `engine="camoufox"` (Firefox, `pip install "stealthmaven[camoufox]"`; Camoufox
 downloads its browser on first launch, or `stealthmaven install --camoufox`) uses the same proxy, lookup, timezone and languages;
 Camoufox builds the rest of its fingerprint itself; its WebRTC candidates carry

@@ -11,8 +11,40 @@ import argparse
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from . import __version__
+
+
+def one_copy(root: Path):
+    """An open file that marks the one copy of the app on this data folder, or None when
+    another copy has it. The system frees it if the app crashes. Two copies would stop
+    each other's profiles and take over each other's API."""
+    file = open(root / "app.lock", "a+b")  # noqa: SIM115 - held until the app ends
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
+
+
+def say(text: str) -> None:
+    """To the console, or in a message box where there is none (pythonw)."""
+    if sys.platform == "win32" and sys.executable.lower().endswith("pythonw.exe"):
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, text, "stealthmaven desktop", 0x40)
+    else:
+        print(text, file=sys.stderr)
 
 
 def _run_app(window: bool) -> int:
@@ -21,20 +53,24 @@ def _run_app(window: bool) -> int:
     from .runner import Runner
     from .store import Store
 
+    try:
+        import keyring  # noqa: F401
+
+        if window:
+            import webview
+    except ImportError as exc:
+        say(f'the app needs {exc.name}: pip install "stealthmaven[app]"')
+        return 2
     store = Store()
+    only = one_copy(store.root)
+    if only is None:
+        say("stealthmaven desktop is already open.")
+        return 1
     secrets = Secrets()
     runner = Runner(store, secrets)
     server = ApiServer(Agent(store, runner, secrets), store.root).start()
     try:
         if window:
-            try:
-                import webview
-            except ImportError:
-                print(
-                    'the window needs pywebview: pip install "stealthmaven[app]"',
-                    file=sys.stderr,
-                )
-                return 2
             # The token rides in the fragment, which the browser never sends to the server.
             webview.create_window(
                 "stealthmaven desktop",
@@ -53,6 +89,7 @@ def _run_app(window: bool) -> int:
         for profile in store.list():
             runner.stop(profile.id)
         server.close()
+        only.close()
     return 0
 
 

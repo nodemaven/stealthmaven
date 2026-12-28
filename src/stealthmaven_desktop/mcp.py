@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -18,6 +19,8 @@ from . import __version__
 from .store import home
 
 PROTOCOL = "2025-06-18"
+#: The first start on a machine downloads the browser.
+CALL_TIMEOUT = 3700
 
 TOOLS = [
     {
@@ -66,7 +69,9 @@ class AppClient:
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=150) as resp:
+            # Straight to this machine: a system proxy would be handed the token.
+            direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with direct.open(req, timeout=CALL_TIMEOUT) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             raise RuntimeError(json.loads(exc.read() or b"{}").get("error", str(exc))) from exc
@@ -84,7 +89,7 @@ class AppClient:
 def handle(client_factory, tool: str, args: dict) -> str:
     client = client_factory()
     if tool == "list_profiles":
-        query = f"?tag={args['tag']}" if args.get("tag") else ""
+        query = f"?tag={urllib.parse.quote(str(args['tag']))}" if args.get("tag") else ""
         rows = client.call("GET", f"/api/v1/profiles{query}")["profiles"]
         return json.dumps(
             [
@@ -100,7 +105,8 @@ def handle(client_factory, tool: str, args: dict) -> str:
         )
     profile = client.find(args.get("profile", ""))
     if tool == "start_profile":
-        return json.dumps(client.call("POST", f"/api/v1/profiles/{profile['id']}/start"))
+        path = f"/api/v1/profiles/{profile['id']}/start"
+        return json.dumps(client.call("POST", path, {"cdp": True}))
     if tool == "stop_profile":
         return json.dumps(client.call("POST", f"/api/v1/profiles/{profile['id']}/stop"))
     raise RuntimeError(f"unknown tool {tool}")
@@ -123,8 +129,9 @@ def respond(message: dict, client_factory=AppClient.from_home) -> dict | None:
         try:
             text = handle(client_factory, params.get("name", ""), params.get("arguments") or {})
             result = {"content": [{"type": "text", "text": text}]}
-        except RuntimeError as exc:
-            result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        except Exception as exc:  # noqa: BLE001 - one failed call must not end the server
+            text = str(exc) if isinstance(exc, RuntimeError) else f"failed: {type(exc).__name__}"
+            result = {"content": [{"type": "text", "text": text}], "isError": True}
     elif method == "ping":
         result = {}
     else:
@@ -133,6 +140,10 @@ def respond(message: dict, client_factory=AppClient.from_home) -> dict | None:
 
 
 def serve(stdin=None, stdout=None) -> int:
+    if stdin is None and stdout is None:
+        # MCP is UTF-8; Windows would give the system code page.
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     for line in stdin:

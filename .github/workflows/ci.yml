@@ -34,16 +34,17 @@ jobs:
         run: |
           python -m ruff check .
           python -m ruff format --check .
+      # pythonpath= : the installed package is tested, not the source folder.
       # Offline: every browser test drives a page on 127.0.0.1, and nothing here
       # needs a proxy, a login or a live site. The Camoufox test skips without it.
       # Linux runners have no display: the tests that open a window run on Xvfb,
       # which is also where screen="auto" has to see no desktop.
       - name: Test (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python -m pytest -q
+        run: xvfb-run -a python -m pytest -q -o pythonpath=
       - name: Test (Windows)
         if: runner.os == 'Windows'
-        run: python -m pytest -q
+        run: python -m pytest -q -o pythonpath=
 
   package:
     runs-on: ubuntu-latest
@@ -68,6 +69,7 @@ jobs:
           bad = [n for n in names if not n.startswith(("stealthmaven/", "stealthmaven_desktop/", "stealthmaven-"))]
           assert not bad, bad
           assert "stealthmaven/assets/nodemaven-mark.svg" in names
+          assert "stealthmaven/assets/voices/manifest.json" in names
           assert "stealthmaven_desktop/ui/index.html" in names
           print(len(names), "files in", wheel)
           EOF
@@ -111,7 +113,9 @@ jobs:
           )
           assert json.load(urllib.request.urlopen(ask, timeout=20)) == {"profiles": []}
           EOF
+      # Not for pull requests: anybody can open one, and the build carries this name.
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: stealthmaven-desktop-windows
           path: packaging/dist/stealthmaven-desktop

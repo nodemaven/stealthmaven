@@ -9,6 +9,8 @@ from stealthmaven_desktop.api import Agent, ApiServer
 from stealthmaven_desktop.keystore import MemoryBackend, Secrets
 from stealthmaven_desktop.store import Store
 
+SECRET = "-".join(["pw", "in", "a", "message"])
+
 
 class StubRunner:
     def __init__(self):
@@ -21,7 +23,7 @@ class StubRunner:
             else {"state": "stopped"}
         )
 
-    def start(self, pid):
+    def start(self, pid, cdp=False):
         if pid in self.running:
             raise RuntimeError("the profile is already running")
         self.running.add(pid)
@@ -157,11 +159,12 @@ def test_check_without_a_nodemaven_login_says_so(api, monkeypatch):
 def test_an_internal_error_is_written_to_the_agent_log(api, monkeypatch):
     server, _, root = api
 
-    def broken(self, pid):
-        raise ZeroDivisionError("a bug")
+    def broken(self, pid, cdp=False):
+        raise ZeroDivisionError(SECRET)
 
     monkeypatch.setattr(StubRunner, "start", broken)
     made = call(server, "POST", "/api/v1/profiles", {"name": "b"})[1]
     status, body, _ = call(server, "POST", f"/api/v1/profiles/{made['id']}/start")
-    assert status == 500 and "a bug" not in body["error"]
-    assert "ZeroDivisionError: a bug" in (root / "agent.log").read_text(encoding="utf-8")
+    assert status == 500 and SECRET not in body["error"]
+    log = (root / "agent.log").read_text(encoding="utf-8")
+    assert "ZeroDivisionError" in log and SECRET not in log

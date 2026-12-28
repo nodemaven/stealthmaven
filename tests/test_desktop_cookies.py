@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from stealthmaven_desktop import cookies
@@ -56,6 +58,8 @@ def test_queue_merges_by_name_domain_path_and_take_empties_it(tmp_path):
     assert cookies.queue(tmp_path, first) == 2
     newer = [dict(first[0], value="new")]
     assert cookies.queue(tmp_path, newer) == 2
-    taken = cookies.take(tmp_path)
+    taken = []
+    context = SimpleNamespace(add_cookies=taken.extend)
+    assert cookies.load_into(context, tmp_path) == (2, [])
     assert {c["value"] for c in taken} == {"new", "1"}
-    assert cookies.take(tmp_path) == []
+    assert cookies.load_into(context, tmp_path) == (0, [])

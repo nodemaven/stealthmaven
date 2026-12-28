@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 
 ENGINES = ("patchright", "chrome", "camoufox")
 PROXY_KINDS = ("nodemaven", "custom", "none")
@@ -46,10 +46,8 @@ class Profile:
     notes: str = ""
     engine: str = "patchright"
     proxy_kind: str = "nodemaven"
-    #: NodeMaven: two-letter country, optional region and city as the gateway names them.
+    #: NodeMaven: two-letter country.
     country: str = ""
-    region: str = ""
-    city: str = ""
     #: Custom proxy as scheme://user@host:port; its password is in the keyring.
     proxy_url: str = ""
     #: Fixed values instead of the ones taken from the exit ('' = from the exit).
@@ -72,16 +70,16 @@ class Profile:
             raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
         if self.country and not _COUNTRY.match(self.country):
             raise ValueError("country: two lowercase letters, such as us")
-        if self.proxy_kind == "custom":
+        # Whatever the kind: the URL is saved with the profile either way.
+        if self.proxy_url or self.proxy_kind == "custom":
             self._check_custom_proxy()
 
     def _check_custom_proxy(self) -> None:
+        _, password = split_password(self.proxy_url)
         parts = urlsplit(self.proxy_url)
-        if parts.scheme not in ("http", "socks5") or not parts.hostname or not parts.port:
-            raise ValueError("custom proxy: http:// or socks5:// with a host and a port")
-        if parts.password:
+        if password:
             raise ValueError("custom proxy: the password goes to the keyring, not the URL")
-        if parts.scheme == "socks5":
+        if parts.scheme == "socks5" and self.proxy_kind == "custom":
             if parts.username:
                 raise ValueError(
                     "custom proxy: browsers take SOCKS5 without a login only; "
@@ -99,21 +97,47 @@ class Profile:
         return "camoufox" if self.engine == "camoufox" else "patchright"
 
 
+#: host:port or host:port:login:password, as many providers hand their proxies out.
+_PLAIN = re.compile(r"^([^\s:/@]+):(\d{1,5})(?::([^:\s]+):(\S+))?$")
+_PROXY_FORM = (
+    "custom proxy: write it as http://login:password@host:port, or socks5://host:port. "
+    "In the login and password, write / as %2F, ? as %3F, # as %23 and % as %25"
+)
+
+
 def split_password(url: str) -> tuple[str, str]:
-    """`url` without its password, and the password ('' if none)."""
-    parts = urlsplit(url)
-    if not parts.password:
-        return url, ""
-    user = parts.username or ""
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    netloc = f"{user}@{host}" if user else host
-    if parts.port:
-        netloc += f":{parts.port}"
-    return urlunsplit(
-        (parts.scheme, netloc, parts.path, parts.query, parts.fragment)
-    ), parts.password
+    """A proxy URL without its password, and the password ('' if none). Anything that is
+    not plainly a proxy URL is refused: a misread one could leave the password in the part
+    that is saved. The error repeats nothing of the input, for the same reason."""
+    url = url.strip()
+    if plain := _PLAIN.match(url):
+        host, port, user, password = plain.groups()
+        login = f"{quote(user, safe='')}:{quote(password, safe='')}@" if user else ""
+        url = f"http://{login}{host}:{port}"
+    try:
+        parts = urlsplit(url)
+        port, host = parts.port, parts.hostname or ""
+    except ValueError:
+        raise ValueError(_PROXY_FORM) from None
+    # host:port@login:password, the other way round, reads as a host named after the login.
+    swapped = "." not in host and "." in (parts.username or "")
+    extra = parts.path not in ("", "/") or parts.query or parts.fragment
+    if parts.scheme not in ("http", "socks5") or not (port and host) or swapped or extra:
+        raise ValueError(_PROXY_FORM)
+    if parts.password and not parts.username:
+        raise ValueError(_PROXY_FORM)
+    netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    if parts.username:
+        netloc = f"{parts.username}@{netloc}"
+    return f"{parts.scheme}://{netloc}", parts.password or ""
+
+
+def private_write(path: Path, text: str) -> None:
+    """Write a file only this user can read. On Windows the app's folder sees to that."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(fd, "w", encoding="utf-8") as file:
+        file.write(text)
 
 
 _SCHEMA = [
@@ -131,8 +155,10 @@ _COLUMNS = {f.name for f in fields(Profile)}
 
 class Store:
     def __init__(self, root: Path | None = None):
-        self.root = Path(root) if root else home()
+        self.root = (Path(root) if root else home()).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            self.root.chmod(0o700)
         self.db_path = self.root / "profiles.db"
         self._migrate()
 
@@ -195,7 +221,7 @@ class Store:
 
     def update(self, profile: Profile) -> Profile:
         profile.check()
-        self._follow_engine(profile)
+        moved = self._engine_changed(profile)
         try:
             with self._db() as conn:
                 changed = conn.execute(
@@ -206,32 +232,68 @@ class Store:
             raise ValueError(f"a profile named {profile.name!r} already exists") from exc
         if not changed:
             raise KeyError(profile.id)
+        if moved:
+            self._edit_record(profile.id, engine=profile.family)
         return profile
 
-    def _follow_engine(self, profile: Profile) -> None:
-        """A profile that has browsed keeps its kind of browser: the data of one cannot be
-        read by the other. Before that, stealthmaven's own record is moved along."""
+    def new_session(self, profile_id: str, session_id: str) -> None:
+        """Give the profile another sticky proxy session, and so another exit."""
+        self._edit_record(profile_id, session_id=session_id)
+
+    def _engine_changed(self, profile: Profile) -> bool:
+        """Whether the profile goes to the other kind of browser. Refused once it has
+        browsed: the data of one cannot be read by the other."""
         old = self.get(profile.id)
         if old.family == profile.family:
-            return
+            return False
         folder = self.profile_dir(profile.id)
         if old.last_used or (folder / "running.lock").exists():
             raise ValueError(
                 "engine: this profile's cookies and history belong to its present browser; "
                 "make a new profile for the other one"
             )
-        record = folder / "profile.json"
+        return True
+
+    def _edit_record(self, profile_id: str, **values) -> None:
+        """Change stealthmaven's own record of the profile, if it has made one yet."""
+        record = self.profile_dir(profile_id) / "profile.json"
         if record.exists():
             meta = json.loads(record.read_text(encoding="utf-8"))
-            meta["engine"] = profile.family
-            record.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            record.write_text(json.dumps({**meta, **values}, indent=2), encoding="utf-8")
 
     def delete(self, profile_id: str) -> None:
-        """Remove the profile and its browser data. Refused while it runs."""
-        if (self.profile_dir(profile_id) / "running.lock").exists():
+        """Remove the profile and its browser data. Refused while it runs, and the profile
+        stays if its data does: cookies must not be left behind with nothing naming them."""
+        self.get(profile_id)
+        folder = self.profile_dir(profile_id)
+        if (folder / "running.lock").exists():
             raise RuntimeError("the profile is running; stop it first")
+        going = folder.with_name(f"{profile_id}.deleting")
+        if folder.exists():
+            try:
+                # Fails while any file in it is open, before anything is lost.
+                self._patiently(lambda: folder.rename(going))
+            except OSError:
+                raise RuntimeError(
+                    "another program is using the profile's files; nothing was deleted, try again"
+                ) from None
+        if going.exists():
+            try:
+                self._patiently(lambda: shutil.rmtree(going))
+            except OSError:
+                raise RuntimeError(
+                    f"part of the browser data could not be deleted, in {going}; delete again"
+                ) from None
         with self._db() as conn:
-            gone = conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,)).rowcount
-        if not gone:
-            raise KeyError(profile_id)
-        shutil.rmtree(self.profile_dir(profile_id), ignore_errors=True)
+            conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
+
+    @staticmethod
+    def _patiently(action, attempts: int = 5) -> None:
+        """An antivirus or a closing browser holds a file for a moment only."""
+        for left in reversed(range(attempts)):
+            try:
+                return action()
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(0.3)

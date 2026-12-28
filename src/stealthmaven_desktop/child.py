@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from .cookies import take as take_cookies
+from .cookies import load_into
 from .store import Profile, Store
 
 #: Exit codes the runner turns into messages.
@@ -25,17 +25,40 @@ EXIT_MOVED = 3
 EXIT_FAILED = 4
 
 
-def launch_options(profile: Profile, proxy_password: str = "", lookup: bool = True) -> dict:
+def at_a_screen() -> bool:
+    from stealthmaven import screen
+
+    return screen.resolve("auto", False) is None
+
+
+class Moved(Exception):
+    """The proxy exits in another country than the one the profile is pinned to."""
+
+
+def _chromium_options(profile: Profile, cdp: bool) -> dict:
+    options: dict = {"engine": "patchright"}
+    if cdp:
+        options["cdp_port"] = 0
+    if profile.engine == "chrome":
+        options["channel"] = "chrome"
+    if at_a_screen():
+        # Tabs come back, and with them the logins sites keep for one session only.
+        # Not without a screen: pages there get their client hints page by page, and a
+        # tab that loads by itself would go out without them.
+        options["args"] = ["--restore-last-session"]
+    return options
+
+
+def launch_options(
+    profile: Profile, proxy_password: str = "", lookup: bool = True, cdp: bool = False
+) -> dict:
     """Arguments for `stealthmaven.launch` for this profile (without secrets in the
     environment, which the caller sets)."""
     options: dict = {"profile": profile.id, "lookup": lookup}
     if profile.engine == "camoufox":
         options["engine"] = "camoufox"
     else:
-        options["engine"] = "patchright"
-        options["cdp_port"] = 0
-        if profile.engine == "chrome":
-            options["channel"] = "chrome"
+        options.update(_chromium_options(profile, cdp))
     if profile.proxy_kind == "nodemaven" and profile.country:
         options["country"] = profile.country
     if profile.proxy_kind == "custom":
@@ -73,31 +96,52 @@ def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
             time.sleep(pause)
 
 
+def downloads_folder() -> Path:
+    return Path.home() / "Downloads"
+
+
+def hand_over(context, chromium: bool) -> None:
+    """Give the window back to the person at it. Under a driver a page's question is
+    answered Cancel at once and a downloaded file goes to a temporary folder."""
+    context.on("dialog", lambda dialog: None)  # with a listener, the dialog stays open
+    if chromium:
+        session = context.new_cdp_session(context.pages[0] if context.pages else context.new_page())
+        session.send("Browser.setDownloadBehavior", {"behavior": "default"})
+        session.detach()
+        return
+    for page in context.pages:
+        page.on("download", save_download)
+    context.on("page", lambda page: page.on("download", save_download))
+
+
+def save_download(download) -> None:
+    folder = downloads_folder()
+    name = Path(download.suggested_filename)
+    target, n = folder / name.name, 1
+    while target.exists():
+        target, n = folder / f"{name.stem} ({n}){name.suffix}", n + 1
+    try:
+        download.save_as(target)
+    except Exception as exc:  # noqa: BLE001 - a cancelled download, or a full disk
+        print(f"download not saved: {type(exc).__name__}", file=sys.stderr)
+
+
+def app_ports(root: Path) -> set[int]:
+    """Ports of this app and of every running profile, which pages must not find."""
+    found = set()
+    for path in [root / "api.json", *(root / "profiles").glob("*/status.json")]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found.update([data.get("port"), *data.get("ports", [])])
+    return found - {None}
+
+
 def _write(path: Path, data: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def leave_client_pages_alone(browser) -> None:
-    """Stop stealthmaven reloading pages that a script opened over CDP.
-
-    On a machine with no screen it loads every page it did not open itself once more, to
-    give it client hints. That is meant for popups; under a connected script it tears down
-    the page the script is working in. A popup has an opener, a script's page has none."""
-    override = browser._override
-    if override is None:
-        return
-
-    def on_page(page):
-        try:
-            if override.install(page) and page.opener() and page.url not in ("", "about:blank"):
-                page.reload()
-        except Exception:  # noqa: BLE001 - a page closed already needs nothing
-            pass
-
-    browser.context.remove_listener("page", override.on_page)
-    browser.context.on("page", on_page)
 
 
 def wait_until_closed(context, stop: Path, step_ms: int = 500) -> None:
@@ -116,7 +160,7 @@ def wait_until_closed(context, stop: Path, step_ms: int = 500) -> None:
                 return
 
 
-def run(root: Path, profile_id: str, lookup: bool = True) -> int:
+def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> int:
     store = Store(root)
     profile = store.get(profile_id)
     folder = store.profile_dir(profile_id)
@@ -125,29 +169,39 @@ def run(root: Path, profile_id: str, lookup: bool = True) -> int:
     os.environ["STEALTHMAVEN_HOME"] = str(root)
     os.environ.pop("STEALTHMAVEN_PROXY", None)
 
-    from stealthmaven import launch
+    from stealthmaven import install, launch
 
-    options = launch_options(profile, os.environ.pop("SMD_PROXY_PASSWORD", ""), lookup)
+    def same_country(found) -> None:
+        # Before the browser starts: a restored tab would show the account from there.
+        country = found.country.lower()
+        if moved(profile, country):
+            raise Moved(
+                f"the exit is in {country}, the profile is pinned to "
+                f"{profile.pinned_country}. New exit asks the proxy for another one; Re-pin "
+                "accepts this one"
+            )
+
+    # The first start on a machine downloads the browser, which may take many minutes.
+    install.on_download = lambda running: _write(
+        status, {"state": "installing" if running else "starting"}
+    )
+    options = launch_options(profile, os.environ.pop("SMD_PROXY_PASSWORD", ""), lookup, cdp)
+    options["accept_exit"] = same_country
+    options["hide_port"] = lambda port: port in app_ports(root)
     try:
         browser = _launch(launch, options)
+    except Moved as exc:
+        _write(status, {"state": "moved", "error": str(exc)})
+        return EXIT_MOVED
     except Exception as exc:  # noqa: BLE001 - the message goes back to the window
         _write(status, {"state": "failed", "error": str(exc)[:500]})
         return EXIT_FAILED
     with browser:
-        leave_client_pages_alone(browser)
+        if browser.screen is None:
+            hand_over(browser.context, chromium=profile.family == "patchright")
         ident = browser.identity
         exit_ = ident.exit
         country = exit_.country.lower() if exit_ else None
-        if moved(profile, country):
-            _write(
-                status,
-                {
-                    "state": "moved",
-                    "error": f"the exit is in {country}, the profile is pinned to "
-                    f"{profile.pinned_country}; pick a new exit or change the country",
-                },
-            )
-            return EXIT_MOVED
         profile = store.get(profile_id)  # it may have been edited while the browser started
         if country and not profile.pinned_country:
             profile.pinned_country = country
@@ -155,14 +209,11 @@ def run(root: Path, profile_id: str, lookup: bool = True) -> int:
             profile.pinned_locale = ident.locale
         profile.last_used = time.time()
         store.update(profile)
-        imported, cookie_error = 0, None
-        queued = take_cookies(folder)
-        if queued:
-            try:
-                browser.context.add_cookies(queued)
-                imported = len(queued)
-            except Exception as exc:  # noqa: BLE001 - reported, the browser keeps running
-                cookie_error = f"cookie import failed: {str(exc)[:200]}"
+        imported, refused = load_into(browser.context, folder)
+        cookie_error = None
+        if refused:
+            names = ", ".join(refused[:3])
+            cookie_error = f"{len(refused)} cookies were not valid and were left out: {names}"
         _write(
             status,
             {
@@ -170,6 +221,7 @@ def run(root: Path, profile_id: str, lookup: bool = True) -> int:
                 "pid": os.getpid(),
                 "cdp": browser.cdp_endpoint,
                 "cdp_ws": browser.cdp_websocket,
+                "ports": browser.local_ports,
                 "timezone": ident.timezone,
                 "locale": ident.locale,
                 "exit_country": country,
@@ -188,12 +240,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stealthmaven_desktop.child")
     parser.add_argument("--root", required=True)
     parser.add_argument("--profile", required=True)
+    parser.add_argument("--cdp", action="store_true")
     parser.add_argument("--no-lookup", action="store_true", help=argparse.SUPPRESS)
     a = parser.parse_args(argv)
     root = Path(a.root)
     lock = Store(root).profile_dir(a.profile) / "running.lock"
     try:
-        return run(root, a.profile, lookup=not a.no_lookup)
+        return run(root, a.profile, lookup=not a.no_lookup, cdp=a.cdp)
     finally:
         lock.unlink(missing_ok=True)
 

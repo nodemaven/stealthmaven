@@ -17,13 +17,13 @@ from stealthmaven_desktop.runner import Runner
 from stealthmaven_desktop.store import Profile, Store
 
 
-def test_launch_options_map_engines_proxies_and_fixed_values():
+def test_launch_options_map_engines_proxies_and_fixed_values(monkeypatch):
+    monkeypatch.setattr("stealthmaven_desktop.child.at_a_screen", lambda: False)
     p = Profile(name="a", country="de")
     assert launch_options(p) == {
         "profile": p.id,
         "lookup": True,
         "engine": "patchright",
-        "cdp_port": 0,
         "country": "de",
     }
     chrome = launch_options(Profile(name="b", engine="chrome", timezone="Asia/Tokyo"))
@@ -93,11 +93,11 @@ def test_two_profiles_run_at_once_each_with_its_own_timezone(tmp_path, page_url,
     lima = store.add(Profile(name="lima", proxy_kind="none", timezone="America/Lima"))
     runner = Runner(store, lookup=False)
     try:
-        first = runner.start(tokyo.id)
+        first = runner.start(tokyo.id, cdp=True)
         if first["state"] == "failed" and "install" in first.get("error", "").lower():
             pytest.skip(first["error"][:80])
         assert first["state"] == "running", first
-        second = runner.start(lima.id)
+        second = runner.start(lima.id, cdp=True)
         assert second["state"] == "running", second
         with pytest.raises(RuntimeError, match="already running"):
             runner.start(tokyo.id)
@@ -159,7 +159,7 @@ def test_a_profile_on_a_socks5_proxy_loads_a_page_through_it(tmp_path, page_url,
     )
     runner = Runner(store)
     try:
-        state = runner.start(p.id)
+        state = runner.start(p.id, cdp=True)
         assert state["state"] == "running", state
         assert _timezone_over_cdp(state["cdp_ws"], page_url) == "Asia/Tokyo"
         assert page_url.split("/")[2] in _Socks5.asked
@@ -181,7 +181,7 @@ def test_queued_cookies_reach_the_page_at_start(tmp_path, page_url, monkeypatch)
     )
     runner = Runner(store, lookup=False)
     try:
-        state = runner.start(p.id)
+        state = runner.start(p.id, cdp=True)
         assert state["state"] == "running" and state["cookies_imported"] == 1, state
         with sync_playwright() as pw:
             page = (
@@ -202,7 +202,7 @@ def test_a_second_script_can_connect_after_the_first_one_left(tmp_path, page_url
     p = store.add(Profile(name="again", proxy_kind="none", timezone="UTC"))
     runner = Runner(store, lookup=False)
     try:
-        ws = runner.start(p.id)["cdp_ws"]
+        ws = runner.start(p.id, cdp=True)["cdp_ws"]
         for _ in range(3):
             with sync_playwright() as pw:
                 context = pw.chromium.connect_over_cdp(ws).contexts[0]

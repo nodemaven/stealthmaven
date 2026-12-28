@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .store import private_write
+
 PENDING = "pending-cookies.json"
 _SAME_SITE = {
     "lax": "Lax",
@@ -28,12 +30,16 @@ def _from_json_item(item: dict) -> dict:
     expires = item.get("expires", item.get("expirationDate"))
     if item.get("session") or expires in (None, "", 0):
         expires = -1
+    try:
+        stamp = float(expires)
+    except (TypeError, ValueError):
+        raise ValueError(f"cookie {item['name']!r}: expiry is not a number") from None
     cookie = {
         "name": str(item["name"]),
         "value": str(item["value"]),
         "domain": domain,
         "path": str(item.get("path") or "/"),
-        "expires": float(expires),
+        "expires": stamp,
         "httpOnly": bool(item.get("httpOnly", False)),
         "secure": bool(item.get("secure", False)),
     }
@@ -48,11 +54,11 @@ def _from_json_item(item: dict) -> dict:
 def _from_netscape(text: str) -> list[dict]:
     cookies = []
     for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
+        line = raw.lstrip()  # the last field may be empty: its tab has to stay
         http_only = line.startswith("#HttpOnly_")
         if http_only:
             line = line[len("#HttpOnly_") :]
-        if not line or line.startswith("#"):
+        if not line.strip() or line.startswith("#"):
             continue
         parts = line.split("\t")
         if len(parts) != 7:
@@ -78,6 +84,7 @@ def _from_netscape(text: str) -> list[dict]:
 
 def parse(text: str) -> list[dict]:
     """Cookies from either format; raises ValueError naming what is wrong."""
+    text = text.removeprefix("\ufeff")
     stripped = text.lstrip()
     if stripped.startswith("[") or stripped.startswith("{"):
         try:
@@ -103,15 +110,25 @@ def queue(folder: Path, cookies: list[dict]) -> int:
     key = lambda c: (c["name"], c["domain"], c["path"])  # noqa: E731
     merged = {key(c): c for c in kept}
     merged.update({key(c): c for c in cookies})
-    path.write_text(json.dumps(list(merged.values())), encoding="utf-8")
+    private_write(path, json.dumps(list(merged.values())))
     return len(merged)
 
 
-def take(folder: Path) -> list[dict]:
-    """The queued cookies, removed from disk."""
+def load_into(context, folder: Path) -> tuple[int, list[str]]:
+    """Put the queued cookies into the browser and remove the file. Returns how many went
+    in and the names of those the browser refused: one bad cookie does not cost the rest."""
     path = folder / PENDING
     if not path.exists():
-        return []
+        return 0, []
     cookies = json.loads(path.read_text(encoding="utf-8"))
+    refused = []
+    try:
+        context.add_cookies(cookies)
+    except Exception:  # noqa: BLE001 - all or nothing; find the ones it will not take
+        for cookie in cookies:
+            try:
+                context.add_cookies([cookie])
+            except Exception:  # noqa: BLE001
+                refused.append(cookie["name"])
     path.unlink()
-    return cookies
+    return len(cookies) - len(refused), refused

@@ -271,7 +271,9 @@ class PageOverride:
         """A page the browser opened itself (a popup, target=_blank): it may have
         loaded before this ran, without the hints - load it again once if so."""
         try:
-            if self.install(page) and page.url not in ("", "about:blank"):
+            # A popup has an opener. A page opened by a script connected over DevTools has
+            # none, and a reload would tear it down under that script.
+            if self.install(page) and page.opener() and page.url not in ("", "about:blank"):
                 page.reload()
         except Exception:  # noqa: BLE001 - a page closed already needs nothing
             pass

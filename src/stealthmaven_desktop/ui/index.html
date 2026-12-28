@@ -61,7 +61,7 @@ Timezone, language, location and WebRTC follow each profile's proxy.</p>
     <label data-for="nodemaven">Country <input name="country" maxlength="2" placeholder="us"></label>
     <label data-for="custom">Proxy URL
       <input name="proxy_url" placeholder="http://user:password@host:port">
-      <small>The password is stored in Windows Credential Manager, not in the app's files.
+      <small>The password is stored in the system's password store, not in the app's files.
       SOCKS5 works without a login, with a fixed timezone and language below.</small>
     </label>
     <details>
@@ -84,7 +84,7 @@ Timezone, language, location and WebRTC follow each profile's proxy.</p>
   <form method="dialog" id="form-settings">
     <h2>NodeMaven proxy login</h2>
     <p class="muted">Proxy Username and Proxy Password from the NodeMaven dashboard.
-    Stored in Windows Credential Manager.</p>
+    Stored in the system's password store.</p>
     <label>Proxy Username <input name="login" autocomplete="off" required></label>
     <label>Proxy Password <input name="password" type="password" autocomplete="off" required></label>
     <p class="error" id="settings-error" hidden></p>

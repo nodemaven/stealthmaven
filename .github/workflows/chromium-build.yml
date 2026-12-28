@@ -317,5 +317,8 @@ jobs:
         with:
           finished: false
           from_artifact: true
+      - name: The last stage has to finish the build
+        if: steps.stage.outputs.finished != 'true'
+        run: exit 1
     outputs:
       finished: ${{ steps.stage.outputs.finished }}
