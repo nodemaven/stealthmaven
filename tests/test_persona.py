@@ -83,6 +83,21 @@ def test_an_unknown_gpu_keeps_the_computers_own_values(renderer):
     assert generate(host).hardware == host
 
 
+def test_a_gpu_missing_from_the_table_still_gets_ones_of_its_generation():
+    unlisted = "ANGLE (Intel, Intel(R) X (0x00001234) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    host = replace(HOST, renderer=unlisted)
+    assert persona._seen_with(unlisted) == []
+    made = generate(host).hardware
+    assert made.renderer != unlisted
+    assert problems(made, host) == []
+
+
+@pytest.mark.parametrize("seed", ["abc", "G" * 32, "0" * 33])
+def test_a_seed_that_could_not_be_loaded_again_is_refused(seed):
+    with pytest.raises(ValueError, match="32"):
+        generate(HOST, seed=seed)
+
+
 def test_a_small_screen_is_never_exceeded():
     host = replace(HOST, width=1280, height=800)
     assert {(h.width, h.height) for h, _ in persona.candidates(host)} == {(1280, 800)}
@@ -108,6 +123,14 @@ def test_a_profile_without_a_persona_has_none(tmp_path):
         lambda d: d["hardware"].pop("cores"),
         lambda d: d["hardware"].update(cores="12"),
         lambda d: d["hardware"].update(memory=0),
+        lambda d: d["hardware"].update(memory=8.5),
+        lambda d: d["hardware"].update(cores=True),
+        lambda d: d["hardware"].update(width=1919.5),
+        lambda d: d["hardware"].update(scale=float("inf")),
+        lambda d: d["hardware"].update(scale=float("nan")),
+        lambda d: d["hardware"].update(renderer=5),
+        lambda d: d["hardware"].update(architecture=None),
+        lambda d: d.update(seed="0" * 32 + "\n"),
         lambda d: d["hardware"].update(extra=1),
     ],
 )

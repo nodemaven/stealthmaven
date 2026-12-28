@@ -15,6 +15,7 @@ start (identity.py). A value a persona leaves out is the computer's own.
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -30,7 +31,7 @@ FILE = "persona.json"
 MEMORY = (4, 8, 16, 32)
 
 _RENDERER = re.compile(r"^ANGLE \((\w+), .+ Direct3D11 vs_5_0 ps_5_0, D3D11\)$")
-_SEED = re.compile(r"^[0-9a-f]{32}$")
+_SEED = re.compile(r"[0-9a-f]{32}")
 
 #: Run in a page of the unmodified browser with its window on a real display.
 READ_HOST = """async () => {
@@ -138,10 +139,13 @@ def candidates(host: Hardware) -> list[tuple[Hardware, float]]:
 def generate(host: Hardware, taken: Iterable[Hardware] = (), seed: str = "") -> Persona:
     """A persona for a new profile, unlike the ones in `taken` while there are others.
 
-    A computer whose GPU the table does not know keeps its own hardware: a guess would
-    say more than the truth.
+    The GPU here does not have to be in the table: its maker and architecture are read from
+    the browser, and they are what a page can check. A computer whose maker and architecture
+    the table does not have keeps its own hardware: a guess would say more than the truth.
     """
     seed = seed or secrets.token_hex(16)
+    if not _SEED.fullmatch(seed):
+        raise ValueError("a seed is 32 lower-case hex digits")
     pool = candidates(host)
     if not pool:
         return Persona(seed, host)
@@ -173,12 +177,16 @@ def load(folder: Path) -> Persona | None:
         data = json.loads(text)
         if data["schema"] != SCHEMA:
             raise ValueError(f"schema {data['schema']}, this version reads {SCHEMA}")
-        if not _SEED.match(data["seed"]):
+        if not _SEED.fullmatch(data["seed"]):
             raise ValueError("bad seed")
         hardware = Hardware(**data["hardware"])
-        numbers = (hardware.cores, hardware.memory, hardware.width, hardware.height, hardware.scale)
-        if not all(type(n) in (int, float) and n > 0 for n in numbers):
+        if not all(isinstance(s, str) for s in (hardware.renderer, hardware.architecture)):
+            raise ValueError("bad name")
+        whole = (hardware.cores, hardware.memory, hardware.width, hardware.height)
+        if not all(type(n) is int and n > 0 for n in whole):
             raise ValueError("bad number")
+        if type(hardware.scale) not in (int, float) or not 0 < hardware.scale < math.inf:
+            raise ValueError("bad scale")
         return Persona(data["seed"], hardware)
     except (ValueError, TypeError, KeyError) as exc:
         raise ValueError(f"{path}: not a persona this version can use ({exc})") from exc

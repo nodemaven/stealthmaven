@@ -1,2 +1,3 @@
 # Applied by `patch` on Windows runners too, where line endings have to match the source.
-chromium/patches/* text eol=lf
+# An empty line of theirs is a single space in a patch, so that is not a whitespace error.
+chromium/patches/* text eol=lf -whitespace
