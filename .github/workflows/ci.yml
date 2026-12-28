@@ -28,7 +28,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ".[dev]"
+          python -m pip install ".[app,dev]"
           python -m patchright install --with-deps chromium
       - name: Lint
         run: |
@@ -65,15 +65,61 @@ jobs:
           import glob, zipfile
           wheel = glob.glob("dist/*.whl")[0]
           names = zipfile.ZipFile(wheel).namelist()
-          bad = [n for n in names if not n.startswith(("stealthmaven/", "stealthmaven-"))]
+          bad = [n for n in names if not n.startswith(("stealthmaven/", "stealthmaven_desktop/", "stealthmaven-"))]
           assert not bad, bad
           assert "stealthmaven/assets/nodemaven-mark.svg" in names
+          assert "stealthmaven_desktop/ui/index.html" in names
           print(len(names), "files in", wheel)
           EOF
 
+  # The Windows app as people get it: a folder with python.org's signed Python in it.
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build
+        shell: bash
+        run: |
+          curl -fsSLO https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip
+          python packaging/build_portable.py python-3.13.17-embed-amd64.zip
+      - name: Starts and answers
+        shell: bash
+        working-directory: packaging/dist/stealthmaven-desktop
+        env:
+          STEALTHMAVEN_DESKTOP_HOME: ${{ runner.temp }}/app-home
+        run: |
+          ./python/python.exe -m stealthmaven_desktop --version
+          ./python/python.exe -m stealthmaven_desktop --no-window &
+          python - <<'EOF'
+          import json, os, time, urllib.request
+          info = os.path.join(os.environ["STEALTHMAVEN_DESKTOP_HOME"], "api.json")
+          for _ in range(60):
+              if os.path.exists(info):
+                  break
+              time.sleep(1)
+          time.sleep(1)
+          api = json.load(open(info))
+          ask = urllib.request.Request(
+              f"http://127.0.0.1:{api['port']}/api/v1/profiles",
+              headers={"Authorization": f"Bearer {api['token']}"},
+          )
+          assert json.load(urllib.request.urlopen(ask, timeout=20)) == {"profiles": []}
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stealthmaven-desktop-windows
+          path: packaging/dist/stealthmaven-desktop
+          retention-days: 14
+
   ci-ok:
     if: always()
-    needs: [test, package]
+    needs: [test, package, app]
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test.result }}" = success && test "${{ needs.package.result }}" = success
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.package.result }}" = success && test "${{ needs.app.result }}" = success
