@@ -5,17 +5,16 @@ Every value comes from a computer that could exist and that this computer can pa
 - the GPU is a real model with the maker and the WebGPU architecture of the one here,
   because WebGPU names the architecture and pages draw with the real GPU;
 - memory and core counts are ones seen together with that GPU on Windows Chrome;
-- cores, memory and the screen never exceed what is here, since a page can measure
-  each of them.
+- cores and memory never exceed what is here, since a page can measure them.
 
-Timezone, language and geolocation are not part of it: they follow the exit on every
-start (identity.py). A value a persona leaves out is the computer's own.
+The screen stays the real one: a maximized window or a video on the full screen would
+show its size next to a made-up one. Timezone, language and geolocation follow the exit
+on every start (identity.py). A value a persona leaves out is the computer's own.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
 import random
 import re
@@ -40,23 +39,18 @@ READ_HOST = """async () => {
   let architecture = '';
   try { architecture = (await navigator.gpu.requestAdapter()).info.architecture; } catch {}
   return {renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '', architecture,
-          cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory,
-          width: Math.round(screen.width * devicePixelRatio),
-          height: Math.round(screen.height * devicePixelRatio), scale: devicePixelRatio};
+          cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory};
 }"""
 
 
 @dataclass(frozen=True)
 class Hardware:
-    """What a page can read about a computer. The screen is in physical pixels."""
+    """What a page can read about a computer."""
 
     renderer: str
     architecture: str
     cores: int
     memory: int
-    width: int
-    height: int
-    scale: float
 
     @property
     def vendor(self) -> str:
@@ -98,41 +92,25 @@ def problems(hardware: Hardware, host: Hardware) -> list[str]:
         found.append("cores: more than this computer has")
     if hardware.memory > host.memory:
         found.append("memory: more than this computer has")
-    if hardware.width > host.width or hardware.height > host.height:
-        found.append("screen: larger than the one here")
-    same_pc = (hardware.renderer, hardware.cores, hardware.memory) == (
-        host.renderer,
-        host.cores,
-        host.memory,
-    )
-    if not same_pc and not any(
+    if hardware != host and not any(
         a == hardware.architecture
         and c == hardware.cores
         and _memory_fits(m, hardware.memory, hardware.cores)
         for a, c, m in _seen_with(hardware.renderer)
     ):
         found.append("gpu, cores and memory: not seen together")
-    screen = [hardware.width, hardware.height, hardware.scale]
-    if screen != [host.width, host.height, host.scale] and screen not in [
-        s[:3] for s in _table()["screens"]
-    ]:
-        found.append("screen: not a common size and scale")
     return found
 
 
 def candidates(host: Hardware) -> list[tuple[Hardware, float]]:
     """Every set this computer can pass for, with how common it is."""
-    screens = [s for s in _table()["screens"] if s[0] <= host.width and s[1] <= host.height]
-    screens = screens or [[host.width, host.height, host.scale, 1]]
     found = []
     for vendor, arch, renderer, cores, seen, weight in _table()["hardware"]:
         if (vendor, arch) != (host.vendor, host.architecture) or cores > host.cores:
             continue
         sizes = [m for m in MEMORY if m <= host.memory and _memory_fits(seen, m, cores)]
         for memory in sizes:
-            for w, h, scale, common in screens:
-                hardware = Hardware(renderer, arch, cores, memory, w, h, scale)
-                found.append((hardware, weight / len(sizes) * common))
+            found.append((Hardware(renderer, arch, cores, memory), weight / len(sizes)))
     return found
 
 
@@ -182,11 +160,8 @@ def load(folder: Path) -> Persona | None:
         hardware = Hardware(**data["hardware"])
         if not all(isinstance(s, str) for s in (hardware.renderer, hardware.architecture)):
             raise ValueError("bad name")
-        whole = (hardware.cores, hardware.memory, hardware.width, hardware.height)
-        if not all(type(n) is int and n > 0 for n in whole):
+        if not all(type(n) is int and n > 0 for n in (hardware.cores, hardware.memory)):
             raise ValueError("bad number")
-        if type(hardware.scale) not in (int, float) or not 0 < hardware.scale < math.inf:
-            raise ValueError("bad scale")
         return Persona(data["seed"], hardware)
     except (ValueError, TypeError, KeyError) as exc:
         raise ValueError(f"{path}: not a persona this version can use ({exc})") from exc

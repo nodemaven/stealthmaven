@@ -1,6 +1,6 @@
 persona.json is made from two projects under licenses of their own, both given below.
 
-- Which GPUs, core counts, memory and screens belong together: the data of fpgen 1.3.0,
+- Which GPUs, core counts and memory belong together: the data of fpgen 1.3.0,
   https://github.com/scrapfly/fingerprint-generator, Apache License 2.0. Changed: reduced
   to Chrome on Windows and to these fields, with implausible entries removed.
 - Which WebGPU architecture a GPU has: src/dawn/gpu_info.json of Dawn,

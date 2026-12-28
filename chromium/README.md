@@ -9,10 +9,13 @@ process reads it from the file named by `STEALTHMAVEN_PERSONA` and hands it to e
 process in read-only shared memory, so pages, frames and all kinds of workers agree.
 
 ```json
-{"schema": 1, "hardware": {"cores": 8, "memory": 16}}
+{"schema": 1, "hardware": {"renderer": "ANGLE (...)", "cores": 8, "memory": 16}}
 ```
 
 - A value left out is the computer's own. Without the variable nothing changes.
+- The GPU has to share the maker and the WebGPU architecture of the real one, which pages
+  still draw with. `stealthmaven/persona.py` picks sets like that.
+- The screen stays the real one: a maximized window would show its size anyway.
 - A file that cannot be used stops the browser with exit code 78.
 
 | Patch | What it does |
@@ -20,6 +23,7 @@ process in read-only shared memory, so pages, frames and all kinds of workers ag
 | `001-persona-channel` | Reads the file and shares it with every process |
 | `002-name-without-headless` | No `HeadlessChrome` in the User-Agent |
 | `003-cores-and-memory` | `hardwareConcurrency`, `deviceMemory` and the `Device-Memory` hint |
+| `004-gpu-name` | The GPU in `UNMASKED_RENDERER_WEBGL` |
 
 `python check_patches.py RECIPE` tells in seconds whether they still apply. RECIPE is a
 checkout of [ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows)

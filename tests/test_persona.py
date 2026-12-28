@@ -12,17 +12,17 @@ from stealthmaven.persona import Hardware, generate, problems
 UHD630 = "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)"
 HD620 = "ANGLE (Intel, Intel(R) HD Graphics 620 (0x00005916) Direct3D11 vs_5_0 ps_5_0, D3D11)"
 XE = "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
-HOST = Hardware(UHD630, "gen-9", 12, 16, 1920, 1080, 1)
+HOST = Hardware(UHD630, "gen-9", 12, 16)
 
 
 def test_every_candidate_passes_the_rules():
     found = persona.candidates(HOST)
-    assert len(found) > 100
+    assert len(found) > 20
     assert [h for h, _ in found if problems(h, HOST)] == []
 
 
 def test_the_computer_itself_has_no_problems_even_when_the_table_lacks_it():
-    odd = Hardware("ANGLE (Matrox, G200)", "", 3, 12, 1000, 700, 1.1)
+    odd = Hardware("ANGLE (Matrox, G200)", "", 3, 12)
     assert problems(odd, odd) == []
     assert problems(HOST, HOST) == []
 
@@ -37,9 +37,6 @@ def test_the_computer_itself_has_no_problems_even_when_the_table_lacks_it():
         ({"renderer": HD620, "cores": 12}, "not seen together"),
         ({"memory": 32}, "memory: more"),
         ({"memory": 12}, "not seen together"),
-        ({"width": 2560, "height": 1440}, "screen: larger"),
-        ({"width": 1900}, "screen: not a common"),
-        ({"scale": 1.3}, "screen: not a common"),
     ],
 )
 def test_a_planted_contradiction_is_found(change, says):
@@ -61,8 +58,10 @@ def test_twenty_profiles_on_one_computer_are_twenty_computers():
 
 
 def test_common_computers_come_up_more_often():
-    seen = Counter(generate(HOST, seed=f"{n:032x}").hardware.scale for n in range(400))
-    assert seen[1] > seen[1.25] > seen[1.5]
+    by_weight = sorted(persona.candidates(HOST), key=lambda c: c[1])
+    seen = Counter(generate(HOST, seed=f"{n:032x}").hardware for n in range(400))
+    rare, common = by_weight[:10], by_weight[-10:]
+    assert sum(seen[h] for h, _ in common) > 2 * sum(seen[h] for h, _ in rare)
 
 
 def test_when_every_set_is_taken_a_profile_still_gets_one():
@@ -98,11 +97,6 @@ def test_a_seed_that_could_not_be_loaded_again_is_refused(seed):
         generate(HOST, seed=seed)
 
 
-def test_a_small_screen_is_never_exceeded():
-    host = replace(HOST, width=1280, height=800)
-    assert {(h.width, h.height) for h, _ in persona.candidates(host)} == {(1280, 800)}
-
-
 def test_a_persona_survives_the_disk(tmp_path):
     made = generate(HOST)
     persona.save(made, tmp_path)
@@ -125,9 +119,6 @@ def test_a_profile_without_a_persona_has_none(tmp_path):
         lambda d: d["hardware"].update(memory=0),
         lambda d: d["hardware"].update(memory=8.5),
         lambda d: d["hardware"].update(cores=True),
-        lambda d: d["hardware"].update(width=1919.5),
-        lambda d: d["hardware"].update(scale=float("inf")),
-        lambda d: d["hardware"].update(scale=float("nan")),
         lambda d: d["hardware"].update(renderer=5),
         lambda d: d["hardware"].update(architecture=None),
         lambda d: d.update(seed="0" * 32 + "\n"),
@@ -149,5 +140,5 @@ def test_a_spoiled_file_is_an_error_and_not_the_real_computer(tmp_path, spoil):
 def test_the_table_holds_real_gpus_only():
     table = persona._table()
     for vendor, arch, renderer, cores, memory, weight in table["hardware"]:
-        assert Hardware(renderer, arch, cores, memory, 1, 1, 1).vendor == vendor
+        assert Hardware(renderer, arch, cores, memory).vendor == vendor
         assert arch and cores >= 4 and memory in (4, 8) and weight > 0

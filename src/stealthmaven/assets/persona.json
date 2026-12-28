@@ -241,18 +241,5 @@
 ["nvidia", "turing", "ANGLE (NVIDIA, NVIDIA Quadro RTX 6000 (0x00001E30) Direct3D11 vs_5_0 ps_5_0, D3D11)", 32, 8, 14],
 ["nvidia", "turing", "ANGLE (NVIDIA, NVIDIA T1000 8GB (0x00001FF0) Direct3D11 vs_5_0 ps_5_0, D3D11)", 32, 8, 14],
 ["nvidia", "turing", "ANGLE (NVIDIA, NVIDIA T550 Laptop GPU (0x00001FB7) Direct3D11 vs_5_0 ps_5_0, D3D11)", 16, 8, 14],
-["nvidia", "turing", "ANGLE (NVIDIA, NVIDIA T600 (0x00001FB1) Direct3D11 vs_5_0 ps_5_0, D3D11)", 8, 8, 14]], "screens": [[1920, 1080, 1, 1134],
-[2560, 1440, 1, 780],
-[1920, 1080, 1.25, 581],
-[1366, 768, 1, 404],
-[1680, 1050, 1, 340],
-[1920, 1080, 1.5, 220],
-[3840, 2160, 1, 163],
-[1440, 900, 1, 135],
-[3440, 1440, 1, 135],
-[1920, 1200, 1.25, 106],
-[1920, 1200, 1, 106],
-[2560, 1600, 1.5, 85],
-[1600, 900, 1, 57],
-[2560, 1440, 1.25, 28]]
+["nvidia", "turing", "ANGLE (NVIDIA, NVIDIA T600 (0x00001FB1) Direct3D11 vs_5_0 ps_5_0, D3D11)", 8, 8, 14]]
 }
