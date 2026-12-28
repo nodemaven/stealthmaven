@@ -46,6 +46,10 @@ def run_installer(command: list[str], run: Callable[..., int] = subprocess.call)
     return run(command, stdout=_stderr(), stdin=subprocess.DEVNULL)
 
 
+def on_download(running: bool) -> None:
+    """Called when a browser download starts and ends. Replace it to show progress."""
+
+
 def ensure_chromium(
     executable_path: str,
     *,
@@ -67,6 +71,32 @@ def ensure_chromium(
         file=sys.stderr,
         flush=True,
     )
-    code = run_installer(chromium_command(), run=run)
+    on_download(True)
+    try:
+        code = run_installer(chromium_command(), run=run)
+    finally:
+        on_download(False)
     if code != 0 or not os.path.exists(executable_path):
         raise RuntimeError(f"the Chromium download did not finish. Run: {INSTALL_COMMAND}")
+
+
+def ensure_camoufox() -> None:
+    """Download Camoufox's Firefox, and the data its fingerprints are drawn from, if the
+    browser is not on disk. Camoufox would do it itself, but without saying so."""
+    from camoufox.exceptions import CamoufoxNotInstalled
+    from camoufox.pkgman import camoufox_path
+
+    try:
+        camoufox_path(download_if_missing=False)
+        return
+    except CamoufoxNotInstalled:
+        pass
+    from camoufox.fpgen_model import load_fpgen
+
+    print("stealthmaven: downloading Camoufox once for this machine", file=sys.stderr, flush=True)
+    on_download(True)
+    try:
+        camoufox_path()
+        load_fpgen()
+    finally:
+        on_download(False)

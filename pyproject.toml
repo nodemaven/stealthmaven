@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stealthmaven"
-version = "0.1.6"
-description = "Stealth Chromium for scraping and AI agents: a real browser whose timezone, language and WebRTC match its proxy exit. Python API, CDP and MCP."
+version = "0.2.0"
+description = "Open-source multi-accounting browser: many profiles, each with its own proxy and an identity that matches its exit. Desktop app, local API, MCP and a Python library."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,6 +13,8 @@ requires-python = ">=3.10"
 authors = [{ name = "NodeMaven" }]
 keywords = [
     "antidetect-browser",
+    "multi-accounting",
+    "browser-profiles",
     "stealth-browser",
     "playwright",
     "patchright",
@@ -46,10 +48,13 @@ dependencies = [
 # Firefox with its own fingerprint, as a second engine (`engine="camoufox"`).
 # Capped: each camoufox release pairs a different Firefox build.
 camoufox = ["camoufox>=0.5.9,<0.5.10"]
+# The desktop app: its window, and the system keyring for proxy passwords.
+app = ["pywebview>=6", "keyring>=25"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 stealthmaven = "stealthmaven.cli:main"
+stealthmaven-desktop = "stealthmaven_desktop.__main__:main"
 
 [project.urls]
 Homepage = "https://nodemaven.com/?utm_source=pypi&utm_medium=project&utm_campaign=stealthmaven"
@@ -61,7 +66,8 @@ Issues = "https://github.com/nodemaven/stealthmaven/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stealthmaven = ["assets/*.svg"]
+stealthmaven = ["assets/*.svg", "assets/voices/*"]
+stealthmaven_desktop = ["ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -73,6 +79,10 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "C901"]
+
+[tool.ruff.lint.per-file-ignores]
+# One request handler: its size is the number of routes.
+"src/stealthmaven_desktop/api.py" = ["C901"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
