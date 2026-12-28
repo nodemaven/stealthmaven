@@ -1,0 +1,2 @@
+# Applied by `patch` on Windows runners too, where line endings have to match the source.
+chromium/patches/* text eol=lf

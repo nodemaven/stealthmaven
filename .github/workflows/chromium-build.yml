@@ -12,6 +12,10 @@ on:
         description: Compile jobs to run at once
         type: number
         required: true
+      patched:
+        description: Put this repository's patches (chromium/patches) on top
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,6 +45,21 @@ jobs:
           grep -F "'-j', '${{ inputs.jobs }}'" "$stage"
           grep -F "'build-artifact-j${{ inputs.jobs }}'" "$stage"
           grep -F "'chromium-j${{ inputs.jobs }}'" "$stage"
+      # The recipe patches the source once, before it first compiles.
+      - uses: actions/checkout@v4
+        if: inputs.patched
+        with:
+          path: ours
+          persist-credentials: false
+      - name: Add our patches after the recipe's
+        if: inputs.patched
+        shell: bash
+        run: |
+          mkdir patches/stealthmaven
+          cp ours/chromium/patches/*.patch patches/stealthmaven/
+          sed 's#^#stealthmaven/#' ours/chromium/patches/series >> patches/series
+          rm -rf ours
+          tail -n 5 patches/series
       - uses: ./.github/actions/prepare
       - id: stage
         uses: ./.github/actions/stage
