@@ -119,9 +119,9 @@ class Runner:
             if not lock.exists():
                 return stopped
             if not self._owner(lock):
+                self.store.drop_unopened(profile_id)  # while the lock keeps a start away
                 lock.unlink(missing_ok=True)  # left behind by a crash
                 status.unlink(missing_ok=True)
-                self.store.drop_unopened(profile_id)
                 return stopped
         try:
             return json.loads(status.read_text(encoding="utf-8"))
@@ -153,13 +153,7 @@ class Runner:
         with self._locks:
             self._failures.pop(profile_id, None)
             self._starts[profile_id] = this
-        try:
-            state = self._start(profile_id, timeout, cdp)
-        except BaseException:
-            self.store.drop_unopened(profile_id)
-            raise
-        if state["state"] != "running":
-            self.store.drop_unopened(profile_id)  # a child that was stopped could not
+        state = self._start(profile_id, timeout, cdp)
         if state["state"] != "running" and state.get("error") != CANCELLED:
             why = {k: state[k] for k in ("error", "country", "ip") if k in state}
             with self._locks:
@@ -190,6 +184,8 @@ class Runner:
         except BaseException:
             if proc:
                 proc.kill()
+                proc.wait(10)
+                self.store.drop_unopened(profile_id)
             lock.unlink(missing_ok=True)
             raise
         self._procs[profile_id] = proc

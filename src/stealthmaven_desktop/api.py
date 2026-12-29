@@ -272,7 +272,9 @@ class Agent:
         other = body["with"] if isinstance(body.get("with"), str) else ""
         if not net or not other:
             raise ApiError(400, "ip and with are required: the address, and the other's id")
-        share = f"{self._profile(other).id} {net}"
+        if other == profile_id or not history.same_site(profile.site, self._profile(other).site):
+            raise ApiError(400, "with: expected another profile of the same site")
+        share = f"{other} {net}"
         profile.shares = [*(s for s in profile.shares if s != share), share][-50:]
         self.store.update(profile)
         self.store.note(profile_id, "kept", body["ip"])
@@ -280,9 +282,13 @@ class Agent:
             self.runner.forget(profile_id)
         return self._view(profile)
 
-    def history(self, profile_id: str) -> dict:
+    def history(self, profile_id: str, query: dict) -> dict:
         self._profile(profile_id)
-        return {"events": self.store.history(profile_id)}
+        before = query.get("before")
+        if before is not None and not re.fullmatch(r"[0-9]{1,18}", before):
+            raise ApiError(400, "before: expected the id of an event")
+        events = self.store.history(profile_id, before and int(before))
+        return {"events": events, "more": len(events) == history.PAGE}
 
     def _pin(self, profile_id: str, country: str = "") -> dict:
         profile = self._profile(profile_id)
@@ -373,7 +379,8 @@ class Agent:
 
         def attempt(session: str) -> dict:
             found = proxycheck.check(self.store, self.secrets, asked, tag + session, fits=True)
-            if found["ok"] and self.store.shared({profile.id: found["ip"]}):
+            shared = self.store.shared({profile.id: found["ip"]}) if found["ok"] else {}
+            if any(not other["kept"] for other in shared.values()):
                 return {**found, "ok": False}
             return found
 
@@ -433,12 +440,9 @@ class Agent:
 
     def _note_new_ip(self, profile: Profile, result: dict) -> None:
         """A running browser goes out through another IP than before: its site saw it there."""
-        now = self._one(profile)
-        if now["status"]["state"] != "running" or not result["ok"]:
-            return
-        if result["ip"] != self._present_ip(now):
+        if result["ok"] and self.runner.status(profile.id)["state"] == "running":
             where = {"country": result.get("country"), "city": result.get("city")}
-            self.store.note(profile.id, "ip", result["ip"], site=profile.site, up=True, **where)
+            self.store.moved_to(profile, result["ip"], **where)
 
     def nodemaven(self, body: dict | None) -> dict:
         if body is not None:
@@ -575,7 +579,7 @@ def _handler(agent: Agent, token: str):
                 elif method == "POST" and action == "keep-ip":
                     return agent.keep_ip(pid, body or {})
                 elif method == "GET" and action == "history":
-                    return agent.history(pid)
+                    return agent.history(pid, q)
                 elif method == "POST" and action in ("stop", "check"):
                     return getattr(agent, action)(pid)
                 elif method == "POST" and action == "cookies":

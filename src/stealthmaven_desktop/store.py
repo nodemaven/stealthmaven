@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -267,13 +267,14 @@ class Store:
         with self._db() as conn:
             return history.add(conn, profile_id, kind, ip, **data)
 
-    def open_from(self, profile_id: str, ip: str, **data) -> tuple[int, dict | None]:
+    def open_from(self, profile: Profile, ip: str, **data) -> tuple[int, dict | None]:
         """Note that the profile opens from `ip`, unless a profile of its site did before:
-        that one is returned instead. One step, so of two starts at once one is told."""
-        profiles = self.list()
-        site = next((p.site for p in profiles if p.id == profile_id), "")
+        that one is returned instead. One step, so of two starts at once one is told. The
+        site is the one `profile` has here, which is the one its browser goes to."""
+        profile_id, site = profile.id, profile.site
         with self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            profiles = [replace(p, site=site) if p.id == profile_id else p for p in self.list()]
             other = history.shared(conn, profiles, {profile_id: ip}).get(profile_id)
             if other and not other["kept"]:
                 said = {"other": other["name"], "other_id": other["id"]}
@@ -285,14 +286,33 @@ class Store:
         with self._db() as conn:
             return history.mark(conn, event, **data)
 
+    def still_open(self, profile_id: str) -> None:
+        """Note that the profile's browser is there now, on the IP it was last seen on."""
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if now := history.present(conn, profile_id):
+                history.mark(conn, now[0], until=time.time())
+
+    def moved_to(self, profile: Profile, ip: str, **data) -> None:
+        """Note that the open browser goes out through `ip`, if that is news. Its time on
+        the IP before ends here; that one counts for `history.MEMORY` from now."""
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = history.present(conn, profile.id)
+            if now and now[1].get("ip") == ip:
+                return
+            if now:
+                history.mark(conn, now[0], until=time.time())
+            history.add(conn, profile.id, "ip", ip, profile.site, up=True, **data)
+
     def drop_unopened(self, profile_id: str) -> None:
         """Forget starts that ended without a browser: no site saw them."""
         with self._db() as conn:
             history.drop_unopened(conn, profile_id)
 
-    def history(self, profile_id: str) -> list[dict]:
+    def history(self, profile_id: str, before: int | None = None) -> list[dict]:
         with self._db() as conn:
-            return history.of(conn, profile_id)
+            return history.of(conn, profile_id, before)
 
     def last_events(self) -> dict[str, float]:
         with self._db() as conn:

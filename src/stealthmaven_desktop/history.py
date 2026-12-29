@@ -112,18 +112,29 @@ def mark(conn: sqlite3.Connection, event: int, **data) -> bool:
     return bool(row)
 
 
-def of(conn: sqlite3.Connection, profile_id: str, limit: int = PAGE) -> list[dict]:
-    """The profile's events, the newest first."""
-    sql = "SELECT id, at, kind, data FROM events WHERE profile = ? ORDER BY id DESC LIMIT ?"
-    rows = conn.execute(sql, (profile_id, limit))
+def of(
+    conn: sqlite3.Connection, profile_id: str, before: int | None = None, limit: int = PAGE
+) -> list[dict]:
+    """The profile's events, the newest first; with `before`, those older than that one."""
+    sql = "SELECT id, at, kind, data FROM events WHERE profile = ? AND id < ?"
+    newest = 2**63 - 1 if before is None else before
+    rows = conn.execute(f"{sql} ORDER BY id DESC LIMIT ?", (profile_id, newest, limit))
     return [{**json.loads(data), "id": n, "at": at, "kind": kind} for n, at, kind, data in rows]
 
 
 def drop_unopened(conn: sqlite3.Connection, profile_id: str) -> None:
     """Remove what starts that ended without a browser had written."""
-    for event in of(conn, profile_id, 10):
-        if event["kind"] == "opened" and not event.get("up"):
-            conn.execute("DELETE FROM events WHERE id = ?", (event["id"],))
+    sql = "SELECT id, data FROM events WHERE profile = ? AND kind = 'opened'"
+    for event, data in conn.execute(sql, (profile_id,)).fetchall():
+        if not json.loads(data).get("up"):
+            conn.execute("DELETE FROM events WHERE id = ?", (event,))
+
+
+def present(conn: sqlite3.Connection, profile_id: str) -> tuple[int, dict] | None:
+    """The event of the IP the open browser is on: its opening, or a later change of IP."""
+    sql = "SELECT id, data FROM events WHERE profile = ? AND kind IN ('opened', 'ip')"
+    row = conn.execute(f"{sql} ORDER BY id DESC LIMIT 1", (profile_id,)).fetchone()
+    return (row[0], json.loads(row[1])) if row else None
 
 
 def delete(conn: sqlite3.Connection, profile_id: str) -> None:

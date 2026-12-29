@@ -26,7 +26,7 @@ let open = false; // the panel, where it covers the list
 let menu = false;
 let allNeeds = false;
 let allDetails = false;
-let past = {}; // {id, at, events}: the history of the selected profile, as of its event `at`
+let past = {}; // {id, at, events, more, error}: the history of the selected profile, as of its event `at`
 let allPast = false;
 const marked = new Set();
 const busy = new Map(); // profile id -> what is being done with it
@@ -390,11 +390,12 @@ const place = (e) => [e.city, e.country && country(e.country)].filter(Boolean).j
 
 /** An event in words: what happened, and a second line. `before` is the opening before it. */
 function told(e, before, now) {
-  if (e.kind === "ip") return [place(e) ? `New IP while open, ${place(e)}` : "New IP while open", e.ip];
+  const how = now === "running" ? "open now" : lasted(e);
+  if (e.kind === "ip") return [place(e) ? `New IP while open, ${place(e)}` : "New IP while open", [e.ip, how].filter(Boolean).join(", ")];
   if (e.kind === "opened") {
     if (!e.up) return [now === "stopped" ? "Did not open" : "Opening", e.ip];
     const moved = before && before.ip && e.ip && before.ip !== e.ip;
-    return [place(e) ? `Opened from ${place(e)}` : "Opened", [e.ip, moved && "another IP than before", now === "running" ? "open now" : lasted(e)].filter(Boolean).join(", ")];
+    return [place(e) ? `Opened from ${place(e)}` : "Opened", [e.ip, moved && "another IP than before", how].filter(Boolean).join(", ")];
   }
   if (e.kind === "changed") return ["Settings changed", [...new Set(e.fields.map((f) => FIELDS[f] || f))].join(", ")];
   if (e.kind === "moved") return ["Not opened: another country", [country(e.country), e.ip].join(", ")];
@@ -408,30 +409,42 @@ function told(e, before, now) {
 function historyOf(p) {
   if (past.id !== p.id || past.at !== p.last_event) loadPast(p);
   const events = past.id === p.id ? past.events : null;
-  if (!events) return [el("p", { class: "sub" }, "Loading")];
+  const failed = past.id === p.id && past.error
+    ? el("p", { class: "sub" }, `The history could not be read: ${past.error} `, button("Try again", () => loadPast(p), { class: "plain", "data-k": "retry-past" }))
+    : null;
+  if (!events) return [failed || el("p", { class: "sub" }, "Loading")];
   if (!events.length) return [el("p", { class: "sub" }, "Nothing yet. Every opening and its IP will be here.")];
   const rows = allPast ? events : events.slice(0, 5);
   return [
+    failed,
     el("ul", { class: "past" }, rows.map((e) => {
       const before = events.find((other) => other.id < e.id && (other.kind === "opened" || other.kind === "ip") && other.up);
-      const last = e === events.find((other) => other.kind === "opened");
+      const last = e === events.find((other) => other.kind === "opened" || other.kind === "ip");
       const [what, more] = told(e, before, last ? p.status.state : "stopped");
       return el("li", {}, el("span", {}, what), el("span", { class: "sub" }, [ago(e.at), more].filter(Boolean).join(" · ")));
     })),
     events.length > 5
       ? button(allPast ? "Show fewer" : `Show ${events.length - 5} more`, () => { allPast = !allPast; draw(); }, { class: "plain", "data-k": "all-past" })
       : null,
+    allPast && past.more ? button("Show older", () => loadPast(p, events.at(-1).id), { class: "plain", "data-k": "older-past" }) : null,
   ];
 }
 
-async function loadPast(p) {
-  const events = past.id === p.id ? past.events : null; // the old ones stay until the new are here
-  const mine = (past = { id: p.id, at: p.last_event, events });
+/** Read the newest events of the profile, or with `before` the page of those older than it. */
+async function loadPast(p, before) {
+  const { events, more } = past.id === p.id ? past : {}; // what is here stays until the rest comes
+  const mine = (past = { id: p.id, at: p.last_event, events, more });
   try {
-    mine.events = (await api("GET", `profiles/${p.id}/history`)).events;
+    const got = await api("GET", `profiles/${p.id}/history${before ? `?before=${before}` : ""}`);
+    if (before) mine.events = [...events, ...got.events];
+    else {
+      const older = got.more && events ? events.filter((e) => e.id < got.events.at(-1).id) : [];
+      mine.events = [...got.events, ...older];
+      if (older.length) got.more = more;
+    }
+    mine.more = got.more;
   } catch (e) {
-    mine.events = mine.events || [];
-    toast(e.message);
+    mine.error = e.message;
   }
   if (past === mine) drawList();
 }

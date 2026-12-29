@@ -58,7 +58,7 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   another profile of that site was on in the last 30 days, because the site could connect
   the two. Ask the proxy for a new IP, or let the two share it. Hosts of one domain, such
   as ads.shop.example and shop.example, are one site. The site also opens at start, when no
-  tabs came back. A SOCKS5 exit is not known, so it cannot be compared.
+  tabs came back; a start with `cdp` leaves that to the script. A SOCKS5 exit is not known, so it cannot be compared.
 - **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
   this computer and goes with the profile when you delete it.
 - **System at the exit**: a site can tell from the first network packet whether the device
@@ -122,7 +122,7 @@ call("POST", f"profiles/{profile['id']}/stop")
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
-| `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first |
+| `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
 | `POST /api/v1/profiles/<id>/keep-ip` | let the profile share an IP with another one of its site: `{"ip": "192.0.2.7", "with": "<the other's id>"}` |
 | `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit. With `exit_os` set in the profile, look for one through that system for up to a minute; 502 when none is found |
 

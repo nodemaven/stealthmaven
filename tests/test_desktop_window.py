@@ -619,7 +619,7 @@ def test_two_accounts_of_a_site_on_one_ip_are_told_apart(app, window, answers):
     app.login()
     first = app.add("Shop A", site="shop.example", country="us")
     second = app.add("Shop B", site="shop.example", country="us")
-    app.store.open_from(first.id, "192.0.2.7")
+    app.store.open_from(first, "192.0.2.7")
     page = window()
     page.get_by_role("button", name="Check 2").click()
     row(page, "Shop B").get_by_text("Same IP as Shop A").wait_for()
@@ -640,7 +640,7 @@ def test_a_shared_ip_can_be_allowed_and_a_proxy_with_one_ip_can_be_replaced(app,
     url = "http://proxy.example:8080"
     first = app.add("A", site="shop.example", proxy_kind="custom", proxy_url=url)
     second = app.add("B", site="shop.example", proxy_kind="custom", proxy_url=url)
-    app.store.open_from(first.id, "192.0.2.7")
+    app.store.open_from(first, "192.0.2.7")
     app.runner.states[second.id] = {
         "state": "stopped", "reason": "shared", "ip": "192.0.2.7", "error": "e",
     }  # fmt: skip
@@ -658,11 +658,11 @@ def test_a_shared_ip_can_be_allowed_and_a_proxy_with_one_ip_can_be_replaced(app,
 def test_the_history_tells_what_happened_and_what_moved(app, window):
     p = app.add("P", country="us")
     for ip in ("192.0.2.7", "192.0.2.8"):
-        event, _ = app.store.open_from(p.id, ip, country="us", city="Dallas")
+        event, _ = app.store.open_from(p, ip, country="us", city="Dallas")
         app.store.mark(event, up=True, until=time.time() + 180)
     for _ in range(4):
         app.store.note(p.id, "changed", fields=["country", "timezone"])
-    app.store.open_from(p.id, "192.0.2.9")
+    app.store.open_from(p, "192.0.2.9")
     page = window()
     row(page, "P").get_by_role("button", name="P", exact=True).click()
     lines = page.locator(".past li")
@@ -694,7 +694,7 @@ def test_the_history_follows_a_start_as_it_goes(app, window):
     row(page, "P").get_by_role("button", name="P", exact=True).click()
     page.get_by_text("Nothing yet. Every opening").wait_for()
     app.runner.states[p.id] = {"state": "starting"}
-    event, _ = app.store.open_from(p.id, "192.0.2.7", country="us")
+    event, _ = app.store.open_from(p, "192.0.2.7", country="us")
     line = page.locator(".past li")
     line.get_by_text("Opening").wait_for()
     app.store.mark(event, up=True)
@@ -713,7 +713,7 @@ def test_the_history_follows_a_start_as_it_goes(app, window):
 def test_sharing_nobody_allowed_is_never_called_allowed(app, window):
     first = app.add("A", site="shop.example", country="us")
     second = app.add("B", site="shop.example", country="us")
-    event, _ = app.store.open_from(first.id, "192.0.2.7")
+    event, _ = app.store.open_from(first, "192.0.2.7")
     app.store.mark(event, up=True)
     app.agent._checks[second.id] = {
         "ok": True, "ip": "192.0.2.7", "country": "us", "at": time.time() - 7200,
@@ -727,3 +727,35 @@ def test_sharing_nobody_allowed_is_never_called_allowed(app, window):
     }  # fmt: skip
     side.get_by_text("Same IP as A. shop.example could connect the two").wait_for()
     assert "as you allowed" not in side.inner_text()
+
+
+def test_older_history_is_fetched_when_asked_for(app, window):
+    p = app.add("P", country="us")
+    for _ in range(203):
+        app.store.note(p.id, "new-ip")
+    page = window()
+    row(page, "P").get_by_role("button", name="P", exact=True).click()
+    page.get_by_role("button", name="Show 195 more").click()
+    page.get_by_role("button", name="Show older").click()
+    page.wait_for_function("document.querySelectorAll('.past li').length === 203")
+    assert page.get_by_role("button", name="Show older").count() == 0
+    app.store.note(p.id, "new-ip")
+    page.wait_for_function("document.querySelectorAll('.past li').length === 204")
+
+
+def test_a_history_that_could_not_be_read_is_not_called_empty(app, window, monkeypatch):
+    p = app.add("P", country="us")
+    app.store.note(p.id, "new-ip")
+    read = app.agent.history
+
+    def broken(*a):
+        raise ApiError(500, "disk trouble")
+
+    monkeypatch.setattr(app.agent, "history", broken)
+    page = window()
+    row(page, "P").get_by_role("button", name="P", exact=True).click()
+    page.get_by_text("The history could not be read: disk trouble").wait_for()
+    assert page.get_by_text("Nothing yet").count() == 0
+    monkeypatch.setattr(app.agent, "history", read)
+    page.get_by_role("button", name="Try again").click()
+    page.locator(".past").get_by_text("Asked for a new IP").wait_for()

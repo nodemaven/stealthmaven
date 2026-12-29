@@ -223,7 +223,7 @@ class Opening:
                 country,
             )
         self.store.drop_unopened(profile.id)  # an earlier attempt of this start
-        event, other = self.store.open_from(profile.id, found.ip, country=country, city=found.city)
+        event, other = self.store.open_from(profile, found.ip, country=country, city=found.city)
         if other:
             raise Shared(
                 f"{other['name']} was opened from this IP before, and is an account of the same "
@@ -238,15 +238,23 @@ class Opening:
         self.store.mark(self.event, up=True)
         self.told = time.monotonic()
 
+    def __enter__(self) -> Opening:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.closed()
+
     def beat(self) -> None:
         """Say now and then that the browser is still there: it may end without a word."""
         if time.monotonic() - self.told > BEAT:
             self.closed()
 
     def closed(self) -> None:
+        if self.event is None:
+            return
         self.told = time.monotonic()
         try:
-            self.store.mark(self.event, until=time.time())
+            self.store.still_open(self.profile.id)
         except sqlite3.Error as exc:  # no reason to take the browser away
             print(f"history not written: {exc}", file=sys.stderr)
 
@@ -279,11 +287,10 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         _write(status, {"state": "shared", "error": exc.args[0], "ip": exc.args[1]})
         return EXIT_SHARED
     except Exception as exc:  # noqa: BLE001 - the message goes back to the window
-        store.drop_unopened(profile_id)
         _write(status, {"state": "failed", "error": str(exc)[:500]})
         return EXIT_FAILED
-    opening.up()
-    with browser:
+    with opening, browser:
+        opening.up()
         if browser.screen is None:
             hand_over(browser.context, chromium=profile.family == "patchright")
         ident = browser.identity
@@ -320,9 +327,8 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
             },
         )
         if not cdp:  # a script opens its own pages
-            open_site(browser.context, profile.site)
+            open_site(browser.context, opening.profile.site)  # the one that was checked
         wait_until_closed(browser.context, stop, beat=opening.beat)
-    opening.closed()
     status.unlink(missing_ok=True)
     stop.unlink(missing_ok=True)
     return 0
@@ -336,11 +342,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-lookup", action="store_true", help=argparse.SUPPRESS)
     a = parser.parse_args(argv)
     root = Path(a.root)
-    lock = Store(root).profile_dir(a.profile) / "running.lock"
+    store = Store(root)
+    lock = store.profile_dir(a.profile) / "running.lock"
     try:
         return run(root, a.profile, lookup=not a.no_lookup, cdp=a.cdp)
     finally:
-        lock.unlink(missing_ok=True)
+        try:
+            store.drop_unopened(a.profile)  # while the lock keeps the next start away
+        finally:
+            lock.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -50,10 +50,10 @@ def test_what_is_no_site_is_refused(store, typed):
 
 def test_the_second_account_of_a_site_is_told_and_the_first_keeps_the_ip(store, two):
     one, second = two
-    assert store.open_from(one.id, IP)[1] is None
-    assert store.open_from(second.id, IP)[1]["name"] == "one"
-    assert store.open_from(second.id, OTHER_IP)[1] is None
-    assert store.open_from(one.id, IP)[1] is None
+    assert store.open_from(one, IP)[1] is None
+    assert store.open_from(second, IP)[1]["name"] == "one"
+    assert store.open_from(second, OTHER_IP)[1] is None
+    assert store.open_from(one, IP)[1] is None
     found = store.shared({one.id: IP, second.id: IP})
     assert set(found) == {second.id} and found[second.id]["kept"] is False
     kinds = [(e["kind"], e["ip"]) for e in store.history(second.id)]
@@ -67,9 +67,9 @@ def let_share(store, p, other):
 
 def test_when_both_were_opened_only_the_later_one_is_told(store, two):
     one, second = two
-    store.open_from(one.id, IP)
+    store.open_from(one, IP)
     let_share(store, second, one)
-    store.open_from(second.id, IP)
+    store.open_from(second, IP)
     second.shares = []
     store.update(second)
     assert set(store.shared({one.id: IP, second.id: IP})) == {second.id}
@@ -86,19 +86,19 @@ def test_an_ip_no_browser_was_opened_from_is_not_taken(store, two):
     [("www.shop.example:8443", 1), ("seller.shop.example", 1), ("myshop.example", 0), ("", 0)],
 )
 def test_only_accounts_of_one_site_count(store, two, site, told):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     other = store.add(Profile(name="other", site=site))
     assert len(store.shared({other.id: IP})) == told
 
 
 def test_addresses_of_one_ipv6_network_are_one_connection(store, two):
-    store.open_from(two[0].id, "2001:db8:1:2::5")
+    store.open_from(two[0], "2001:db8:1:2::5")
     assert store.shared({two[1].id: "2001:db8:1:2:9::1"})
     assert not store.shared({two[1].id: "2001:db8:1:3::5"})
 
 
 def test_an_old_opening_and_a_deleted_profile_do_not_count(store, two, monkeypatch):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     later = history.time.time() + history.MEMORY + 1
     with monkeypatch.context() as m:
         m.setattr(history.time, "time", lambda: later)
@@ -114,7 +114,7 @@ def test_of_two_starts_at_once_one_is_told(store, two):
 
     def start(p):
         ready.wait()
-        got.append(store.open_from(p.id, IP)[1])
+        got.append(store.open_from(p, IP)[1])
 
     threads = [threading.Thread(target=start, args=(p,)) for p in two]
     for t in threads:
@@ -210,7 +210,7 @@ def test_the_site_is_opened_for_a_person_and_not_for_a_script(store, two, launch
 
 
 def test_a_start_on_the_other_accounts_ip_opens_no_browser(store, two, launched):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     assert child.run(store.root, two[1].id) == child.EXIT_SHARED
     state = json.loads((store.profile_dir(two[1].id) / "status.json").read_text())
     assert state["state"] == "shared" and state["ip"] == IP and "one" in state["error"]
@@ -219,7 +219,8 @@ def test_a_start_on_the_other_accounts_ip_opens_no_browser(store, two, launched)
 
 def test_a_browser_that_did_not_come_up_was_no_opening(store, two, launched):
     launched[0].append(exit_())
-    assert child.run(store.root, two[0].id) == child.EXIT_FAILED
+    args = ["--root", str(store.root), "--profile", two[0].id]
+    assert child.main(args) == child.EXIT_FAILED
     assert store.history(two[0].id) == []
     assert not store.shared({two[1].id: IP})
 
@@ -241,20 +242,24 @@ def view(agent, p):
 
 
 def test_a_check_finds_a_shared_ip_and_sharing_can_be_allowed(agent, store, two):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     agent._checks[two[1].id] = {"ok": True, "ip": IP, "country": "us", "at": 0}
     assert view(agent, two[1])["shared"]["name"] == "one"
     assert view(agent, two[0])["shared"] is None
     with pytest.raises(ApiError, match="ip and with are required"):
         agent.keep_ip(two[1].id, {"ip": "here", "with": two[0].id})
+    elsewhere = store.add(Profile(name="x", site="other.example"))
+    for other in (two[1], elsewhere):
+        with pytest.raises(ApiError, match="with: expected another profile"):
+            agent.keep_ip(two[1].id, {"ip": IP, "with": other.id})
     assert agent.keep_ip(two[1].id, {"ip": IP, "with": two[0].id})["shared"]["kept"] is True
-    assert store.open_from(two[1].id, IP)[1] is None
+    assert store.open_from(two[1], IP)[1] is None
     with pytest.raises(ApiError, match="unknown fields"):
         agent.update(two[1].id, {"shares": []})
 
 
 def test_a_refused_start_names_the_other_until_it_is_settled(agent, store, two):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     agent.runner._failures[two[1].id] = {"reason": "shared", "error": "e", "ip": IP}
     assert view(agent, two[1])["shared"]["id"] == two[0].id
     agent.new_exit(two[1].id)
@@ -271,7 +276,7 @@ def test_changes_are_noted_by_name_and_without_their_values(agent, store):
     agent.update(pid, {"notes": "x"})
     agent.repin(pid, {"country": "pl"})
     agent.new_exit(pid)
-    events = agent.history(pid)["events"]
+    events = agent.history(pid, {})["events"]
     assert [(e["kind"], e.get("fields"), e.get("country")) for e in events] == [
         ("new-ip", None, None),
         ("country", None, "pl"),
@@ -296,11 +301,14 @@ def test_a_search_does_not_take_an_ip_another_account_was_on(agent, store, two, 
             "os": "linux",
         },
     )
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     p = store.get(two[1].id)
     p.exit_os = "linux"
     store.update(p)
     assert agent.new_exit(p.id)["check"]["ip"] == OTHER_IP
+    ips[:] = [IP]
+    let_share(store, store.get(p.id), two[0])
+    assert agent.new_exit(p.id)["check"]["ip"] == IP
 
 
 def test_a_start_refused_for_its_ip_says_which_until_a_check_finds_another(
@@ -308,7 +316,7 @@ def test_a_start_refused_for_its_ip_says_which_until_a_check_finds_another(
 ):
     from stealthmaven_desktop import proxycheck
 
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     refused = {"state": "shared", "error": "e", "ip": IP}
     monkeypatch.setattr(Runner, "_start", lambda self, pid, *a: self._free(pid) or refused, False)
     monkeypatch.setattr(
@@ -337,7 +345,7 @@ def clock(monkeypatch):
 
 
 def opened(store, p, ip=IP, **more):
-    event, other = store.open_from(p.id, ip)
+    event, other = store.open_from(p, ip)
     if not other:
         store.mark(event, up=True, until=history.time.time() + 60, **more)
     return other
@@ -367,7 +375,7 @@ def test_who_comes_back_after_a_long_time_is_told_of_who_is_there_now(store, two
 
 
 def test_a_browser_that_stays_open_holds_its_ip(store, two, clock):
-    event, _ = store.open_from(two[0].id, IP)
+    event, _ = store.open_from(two[0], IP)
     clock[0] += 31 * DAY
     store.mark(event, up=True, until=clock[0])
     assert store.shared({two[1].id: IP})
@@ -413,25 +421,53 @@ def test_hosts_of_one_domain_are_one_site(one, other, same):
     assert history.same_site(one, other) is same
 
 
-@pytest.mark.parametrize("end", ["failed", "raises"])
-def test_a_start_that_was_ended_leaves_the_ip_to_others(store, two, monkeypatch, end):
-    def start(self, pid, *a):
-        self.store.open_from(pid, IP)
-        self._paths(pid)[0].unlink()
-        if end == "raises":
-            raise RuntimeError("no")
-        return {"state": "failed", "error": "the start was cancelled"}
+def test_a_start_that_lost_its_process_leaves_the_ip_to_others(store, two, monkeypatch):
+    class Gone:
+        def __getattr__(self, name):
+            if name == "pid":
+                raise OSError("gone")
+            return lambda *a: None
 
-    monkeypatch.setattr(Runner, "_start", start)
-    try:
+    def spawn(self, pid, cdp):
+        store.open_from(two[0], IP)
+        return Gone()
+
+    monkeypatch.setattr(Runner, "_spawn", spawn)
+    with pytest.raises(OSError):
         Runner(store).start(two[0].id)
-    except RuntimeError:
-        pass
     assert store.history(two[0].id) == [] and not store.shared({two[1].id: IP})
 
 
+def test_the_end_of_a_start_leaves_the_next_one_alone(store, two, monkeypatch):
+    def start(self, pid, *a):
+        self._paths(pid)[0].unlink()  # the child is gone, and the person pressed Start again
+        store.open_from(two[0], IP)
+        return {"state": "failed", "error": "the start was cancelled"}
+
+    monkeypatch.setattr(Runner, "_start", start)
+    Runner(store).start(two[0].id)
+    assert store.shared({two[1].id: IP})
+
+
+def test_a_dead_start_is_cleared_before_the_next_can_begin(store, two, monkeypatch):
+    lock = store.profile_dir(two[0].id) / "running.lock"
+    lock.write_text(json.dumps({"pid": 0, "born": "long ago"}))
+    held = []
+    monkeypatch.setattr(store, "drop_unopened", lambda pid: held.append(lock.exists()))
+    Runner(store).status(two[0].id)
+    assert held == [True] and not lock.exists()
+
+
+def test_every_line_of_a_start_without_a_browser_goes(store, two):
+    for _ in range(12):
+        store.open_from(two[0], IP)
+    store.note(two[0].id, "changed", fields=["name"])
+    store.drop_unopened(two[0].id)
+    assert [e["kind"] for e in store.history(two[0].id)] == ["changed"]
+
+
 def test_a_start_that_died_with_the_app_leaves_the_ip_to_others(store, two, clock):
-    store.open_from(two[0].id, IP)
+    store.open_from(two[0], IP)
     assert store.shared({two[1].id: IP})  # it may still come up
     clock[0] += 2 * 3600
     assert not store.shared({two[1].id: IP})
@@ -444,7 +480,7 @@ def test_a_start_that_died_with_the_app_leaves_the_ip_to_others(store, two, cloc
 
 def test_every_change_of_an_event_is_seen(store, two):
     seen = [store.last_events().get(two[0].id)]
-    event, _ = store.open_from(two[0].id, IP)
+    event, _ = store.open_from(two[0], IP)
     for said in ({}, {"up": True}, {"until": 1.0}):
         child.time.sleep(0.03)
         if said:
@@ -481,6 +517,99 @@ def test_a_new_ip_of_a_running_browser_counts(agent, store, two, monkeypatch):
     third = store.add(Profile(name="three", site="shop.example"))
     store.delete(one.id)
     assert store.shared({third.id: OTHER_IP})[third.id]["name"] == "two"
+
+
+def test_the_open_browser_holds_the_ip_it_is_on_and_no_longer_the_one_before(store, two, clock):
+    one, second = two
+    opening = child.Opening(store, one)
+    opening.accept(exit_())
+    opening.up()
+    clock[0] += DAY
+    store.moved_to(one, OTHER_IP)
+    left = clock[0]
+    clock[0] += 31 * DAY
+    opening.closed()
+    now, before = store.history(one.id)
+    assert (now["ip"], now["until"]) == (OTHER_IP, clock[0])
+    assert (before["ip"], before["until"]) == (IP, left)
+    assert store.shared({second.id: OTHER_IP}) and not store.shared({second.id: IP})
+
+
+def test_a_start_goes_to_the_site_it_was_checked_for(store, two, launched, monkeypatch):
+    asked = []
+    monkeypatch.setattr(child, "open_site", lambda context, site: asked.append(site))
+    accept = child.Opening.accept
+
+    def edited_meanwhile(self, found):
+        p = store.get(two[0].id)
+        p.site = "other.example"
+        store.update(p)
+        accept(self, found)
+
+    monkeypatch.setattr(child.Opening, "accept", edited_meanwhile)
+    child.run(store.root, two[0].id)
+    assert asked == ["shop.example"] == [store.history(two[0].id)[0]["site"]]
+    assert store.get(two[0].id).site == "other.example"
+
+
+def test_a_start_is_checked_as_an_account_of_the_site_it_goes_to(store, two):
+    store.open_from(two[0], IP)
+    edited = store.get(two[1].id)
+    edited.site = "other.example"
+    store.update(edited)
+    assert store.open_from(two[1], IP)[1]["name"] == "one"
+
+
+def test_profiles_are_read_once_nobody_can_change_them(store, two, monkeypatch):
+    read = store.list
+
+    def locked():
+        other = history.sqlite3.connect(store.db_path, timeout=0)
+        with pytest.raises(history.sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+        other.close()
+        return read()
+
+    monkeypatch.setattr(store, "list", locked)
+    assert store.open_from(two[0], IP)[1] is None
+
+
+@pytest.mark.parametrize("fails", ["up", "hand_over"])
+def test_a_browser_that_fails_later_is_closed_and_its_line_ended(
+    store, two, launched, monkeypatch, fails
+):
+    closed = []
+    import stealthmaven
+
+    launch = stealthmaven.launch
+
+    def watched(**options):
+        browser = launch(**options)
+        type(browser).__exit__ = lambda *_: closed.append(1) and None
+        return browser
+
+    def broken(*a, **kw):
+        raise history.sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(stealthmaven, "launch", watched)
+    monkeypatch.setattr(child.Opening if fails == "up" else child, fails, broken)
+    with pytest.raises(history.sqlite3.OperationalError):
+        child.main(["--root", str(store.root), "--profile", two[0].id])
+    assert closed == [1]
+    lines = store.history(two[0].id)
+    assert lines == [] if fails == "up" else lines[0]["until"]
+
+
+def test_older_events_come_page_by_page(agent, store, two, monkeypatch):
+    monkeypatch.setattr(history, "PAGE", 3)
+    monkeypatch.setattr(history.of, "__defaults__", (None, 3))
+    ids = [store.note(two[0].id, "new-ip") for _ in range(5)][::-1]
+    first = agent.history(two[0].id, {})
+    assert [e["id"] for e in first["events"]] == ids[:3] and first["more"]
+    rest = agent.history(two[0].id, {"before": str(ids[2])})
+    assert [e["id"] for e in rest["events"]] == ids[3:] and not rest["more"]
+    with pytest.raises(ApiError, match="before: expected"):
+        agent.history(two[0].id, {"before": "x"})
 
 
 def test_a_deleted_profile_leaves_no_name_behind(store, two):
