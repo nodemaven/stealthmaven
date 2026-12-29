@@ -2,6 +2,8 @@
 
 import threading
 import time
+from contextlib import contextmanager
+from datetime import date, timedelta
 
 import pytest
 
@@ -50,6 +52,10 @@ class Runner:
     def forget(self, pid):
         if self.status(pid)["state"] == "stopped":
             self.states.pop(pid, None)
+
+    @contextmanager
+    def held(self, pid):
+        yield
 
 
 class App:
@@ -181,7 +187,7 @@ def test_a_new_ip_closes_the_browser_first_and_is_checked(app, window, answers):
     app.runner.states[p.id] = {"state": "running", "exit_country": "us"}
     page = window()
     row(page, "a").get_by_role("button", name="a", exact=True).click()
-    page.get_by_role("button", name="More").click()
+    page.get_by_role("button", name="More", exact=True).click()
     page.get_by_role("button", name="Change IP").click()
     page.get_by_text("It will be closed first").wait_for()
     page.get_by_role("button", name="Close it and change").click()
@@ -415,7 +421,7 @@ def test_every_screen_is_readable_and_fits(app, window, scheme, width):
     fine("a running profile")
     page.keyboard.press("Escape")
     row(page, bad.name).get_by_role("button", name=bad.name, exact=True).click()
-    page.get_by_role("button", name="More").click()
+    page.get_by_role("button", name="More", exact=True).click()
     fine("a failed profile")
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
@@ -759,3 +765,237 @@ def test_a_history_that_could_not_be_read_is_not_called_empty(app, window, monke
     monkeypatch.setattr(app.agent, "history", read)
     page.get_by_role("button", name="Try again").click()
     page.locator(".past").get_by_text("Asked for a new IP").wait_for()
+
+
+def more(page, what):
+    page.get_by_role("button", name="More", exact=True).click()
+    page.locator(".menu").get_by_role("button", name=what, exact=True).click()
+
+
+def several(page):
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_role("button", name="Several").click()
+
+
+def test_several_profiles_are_numbered_past_the_names_in_use(app, window):
+    app.login()
+    app.add("Shop 2")
+    page = window()
+    several(page)
+    page.get_by_label("Name").press_sequentially("Shop")
+    page.get_by_label("How many").press_sequentially("12")
+    page.get_by_text("Numbers are added: Shop 1, Shop 3.").wait_for()
+    page.get_by_label("Site").fill("shop.example")
+    page.get_by_label("Country").select_option(label="Germany")
+    page.get_by_role("button", name="Create 12 profiles").click()
+    page.get_by_text("Created 12 of 12").wait_for()
+    row(page, "Shop 13").wait_for()
+    made = [p for p in app.store.list() if p.name != "Shop 2"]
+    assert {p.name for p in made} == {f"Shop {n}" for n in (1, *range(3, 14))}
+    assert {(p.site, p.country, p.proxy_kind) for p in made} == {
+        ("shop.example", "de", "nodemaven")
+    }
+    assert app.runner.calls == []
+
+
+@pytest.mark.parametrize("typed", ["", "0", "501", "2.5", "many"])
+def test_several_needs_a_number(app, window, typed):
+    app.login()
+    page = window()
+    several(page)
+    page.get_by_label("Name").fill("Shop")
+    page.get_by_label("How many").fill(typed)
+    page.get_by_role("button", name="Create profiles").click()
+    page.get_by_text("A number from 1 to 500").wait_for()
+    assert app.store.list() == []
+
+
+def test_several_with_their_own_proxies_stop_at_a_bad_one_and_go_on(app, window):
+    app.login()
+    page = window()
+    several(page)
+    page.get_by_label("Name").fill("Shop")
+    page.get_by_label("How many").fill("3")
+    assert page.get_by_label("Proxy", exact=True).locator("option").all_inner_texts() == [
+        "NodeMaven",
+        "My own proxy",
+    ]
+    page.get_by_label("Proxy", exact=True).select_option(label="My own proxy")
+    box = page.get_by_label("Proxy addresses")
+    create = page.get_by_role("button", name="Create 3 profiles")
+    first, bad, last = f"a.example:1:u:{SECRET}", "nonsense", "c.example:3:u:p"
+    box.fill(f"{first}\n{bad}")
+    create.click()
+    page.get_by_text("2 addresses for 3 profiles").wait_for()
+    box.fill(f"{first}\n{last}\n{first}")
+    create.click()
+    page.get_by_text("Line 3 repeats line 1").wait_for()
+    box.fill(f"{first}\n{bad}\n{last}")
+    create.click()
+    page.get_by_text("1 of 3 created. Shop 2: Write it as").wait_for()
+    assert box.input_value() == f"{bad}\n{last}"
+    box.fill(f"b.example:2:u:p\n{last}")
+    page.get_by_role("button", name="Create 2 profiles").click()
+    page.get_by_text("Created 2 of 2").wait_for()
+    made = {p.name: p.proxy_url for p in app.store.list()}
+    assert made == {
+        "Shop 1": "http://u@a.example:1",
+        "Shop 2": "http://u@b.example:2",
+        "Shop 3": "http://u@c.example:3",
+    }
+
+
+def test_a_duplicate_takes_the_settings_and_not_the_account(app, window):
+    app.login()
+    proxy = {"proxy_kind": "custom", "proxy_url": "http://u@a.example:1"}
+    app.add("a", site="shop.example", notes="its login", timezone="Europe/Berlin", **proxy)
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    more(page, "Duplicate")
+    assert page.locator("h1").inner_text() == "New profile"
+    assert page.get_by_label("Name").input_value() == "a, copy"
+    assert page.get_by_label("Site").input_value() == "shop.example"
+    assert page.get_by_label("Time zone").input_value() == "Europe/Berlin"
+    assert page.get_by_label("Notes").input_value() == ""
+    assert page.get_by_label("Proxy address").input_value() == ""
+
+
+def test_a_ban_shows_what_changed_before_it(app, window):
+    app.login()
+    p = app.add("a", country="us", site="shop.example")
+    app.add("b", country="us")
+    store = app.store
+    place = {"country": "us", "city": "Dallas", "up": True}
+    at = time.time()
+    events = [
+        (9, store.note(p.id, "opened", "192.0.2.1", browser="158.0.1.2", **place)),
+        (3, store.note(p.id, "opened", "192.0.2.1", browser="158.0.3.4", **place)),
+        (2.5, store.note(p.id, "changed", fields=["notes", "timezone"])),
+        (2, store.note(p.id, "opened", "192.0.2.2", **{**place, "up": False})),
+        (1, store.note(p.id, "opened", "192.0.2.3", browser="159.0.1.2", up=True, country="de")),
+    ]
+    with store._db() as conn:
+        for days, event in events:
+            conn.execute("UPDATE events SET at = ? WHERE id = ?", (at - days * 86400, event))
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    more(page, "Mark as banned")
+    assert page.get_by_label("Day of the ban").input_value() == date.today().isoformat()
+    page.locator("#dialog").get_by_role("button", name="Mark as banned").click()
+    row(page, "a").get_by_text("Banned, ").wait_for()
+    part = page.locator("#side h3:has-text('before the ban') + ul li > span:first-child")
+    part.first.wait_for()
+    assert part.all_inner_texts() == [
+        "Browser changed from version 158 to 159",
+        "Location moved from United States to Germany",
+        "Settings changed, time zone",
+    ]
+    assert store.get(p.id).banned == date.today().isoformat()
+    assert row(page, "a").get_by_role("button", name="What changed").count() == 1
+    page.get_by_role("button", name="Banned 1").click()
+    assert page.locator("tbody tr").count() == 1
+    more(page, "Remove the ban mark")
+    page.get_by_text("Ban mark removed").wait_for()
+    assert store.get(p.id).banned == ""
+
+
+@pytest.mark.parametrize(
+    "case, said",
+    [
+        ("left open", ["The app noticed no change."]),
+        (
+            "no ip",
+            [
+                "The app noticed no change.",
+                "Not known for every opening: IP and place, browser version.",
+            ],
+        ),
+        ("edited later", ["The profile was not opened then."]),
+    ],
+)
+def test_the_ban_comparison_claims_only_what_is_known(app, window, case, said):
+    app.login()
+    p, store, at = app.add("a", country="us"), app.store, time.time()
+    known = {} if case == "no ip" else {"country": "us", "city": "Dallas", "browser": "158.0.1.2"}
+    ip = "" if case == "no ip" else "192.0.2.1"
+    before = store.note(p.id, "opened", ip, up=True, **known)
+    event = store.note(p.id, "opened", ip, up=True, until=at if case == "left open" else 0, **known)
+    days = 2 if case == "no ip" else 12
+    with store._db() as conn:
+        conn.execute("UPDATE events SET at = ? WHERE id = ?", (at - days * 86400, event))
+        conn.execute("UPDATE events SET at = ? WHERE id = ?", (at - 20 * 86400, before))
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    more(page, "Mark as banned")
+    page.locator("#dialog").get_by_role("button", name="Mark as banned").click()
+    row(page, "a").get_by_text("Banned, ").wait_for()
+    if case == "edited later":
+        store.note(p.id, "changed", fields=["proxy_url"])
+        page = window()
+        page.get_by_role("button", name="a", exact=True).click()
+    page.get_by_text(said[0]).wait_for()
+    for text in said:
+        assert page.get_by_text(text).count() == 1
+    assert page.get_by_text("Not known for every").count() == len(said) - 1
+    assert page.locator("#side h3:has-text('before the ban') + ul").count() == 0
+
+
+def test_a_banned_profile_is_not_started_with_the_others(app, window, answers):
+    app.login()
+    day = (date.today() - timedelta(3)).isoformat()
+    app.add("a", country="us", banned=day)
+    app.add("b", country="us")
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    page.get_by_role("button", name="Start 1 ready").wait_for()
+    page.get_by_label("Select all").click()
+    page.get_by_role("button", name="Start", exact=True).first.click()
+    page.get_by_text("Starting 1 of 2").wait_for()
+    row(page, "b").get_by_text("Running").wait_for()
+    assert [name for _, name in app.runner.calls] == [app.store.list()[1].id]
+    page.get_by_role("button", name="What changed").click()
+    page.get_by_text("The profile was not opened then").wait_for()
+
+
+def test_going_back_to_a_copy_from_the_window(app, window, monkeypatch):
+    from stealthmaven_desktop import copies
+
+    monkeypatch.setattr(copies, "SPARE", 0)
+    app.login()
+    p = app.add("a", country="us")
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    more(page, "Go back to a copy")
+    page.get_by_text("a has no copies yet").wait_for()
+    cookies = app.store.user_data(p.id) / "Cookies"
+    cookies.write_text("old")
+    copies.make(app.store.profile_dir(p.id))
+    cookies.write_text("damaged")
+    more(page, "Go back to a copy")
+    page.get_by_label("Copies of a").locator("option").first.wait_for(state="attached")
+    page.get_by_role("button", name="Go back", exact=True).click()
+    page.get_by_text("a is back at that copy").wait_for()
+    assert cookies.read_text() == "old"
+    page.get_by_text("Went back to a copy").wait_for()
+
+
+def test_when_copies_are_made_is_set_in_settings(app, window):
+    app.login()
+    app.add("a")
+    page = window()
+    page.get_by_role("button", name="Settings").click()
+    when = page.get_by_label("Make a copy")
+    when.wait_for()
+    assert when.input_value() == "close"
+    when.select_option(label="Never")
+    page.get_by_text("Saved").wait_for()
+    assert app.store.settings()["copies"] == "never"
+
+
+def test_a_profile_being_copied_has_nothing_to_press(app, window):
+    app.login()
+    p = app.add("a", country="us")
+    app.runner.states[p.id] = {"state": "saving"}
+    page = window()
+    row(page, "a").get_by_text("Making a copy").wait_for()
+    assert row(page, "a").get_by_role("button", name="Wait").is_disabled()

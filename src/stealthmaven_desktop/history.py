@@ -118,8 +118,21 @@ def of(
     """The profile's events, the newest first; with `before`, those older than that one."""
     sql = "SELECT id, at, kind, data FROM events WHERE profile = ? AND id < ?"
     newest = 2**63 - 1 if before is None else before
-    rows = conn.execute(f"{sql} ORDER BY id DESC LIMIT ?", (profile_id, newest, limit))
+    return _told(conn.execute(f"{sql} ORDER BY id DESC LIMIT ?", (profile_id, newest, limit)))
+
+
+def _told(rows) -> list[dict]:
     return [{**json.loads(data), "id": n, "at": at, "kind": kind} for n, at, kind, data in rows]
+
+
+def between(conn: sqlite3.Connection, profile_id: str, start: float, end: float) -> dict:
+    """What happened in that time, the newest first, and in `before` the last opening
+    before it, to compare with. None there when the profile was not opened before."""
+    sql = "SELECT id, at, kind, data FROM events WHERE profile = ?"
+    rows = conn.execute(f"{sql} AND at >= ? AND at < ? ORDER BY id DESC", (profile_id, start, end))
+    old = f"{sql} AND at < ? AND kind IN ('opened', 'ip') ORDER BY id DESC"
+    before = (e for e in _told(conn.execute(old, (profile_id, start))) if e.get("up"))
+    return {"events": _told(rows), "before": next(before, None)}
 
 
 def drop_unopened(conn: sqlite3.Connection, profile_id: str) -> None:
@@ -202,5 +215,6 @@ def shared(conn: sqlite3.Connection, profiles: list, ips: dict[str, str]) -> dic
         ]
         if earlier:
             kept, _, last, other = min(earlier, key=lambda e: e[:2])  # one not allowed first
-            found[pid] = {"id": other.id, "name": other.name, "at": last, "kept": kept}
+            said = {"id": other.id, "name": other.name, "at": last, "kept": kept}
+            found[pid] = {**said, "banned": other.banned}
     return found

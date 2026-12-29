@@ -86,8 +86,7 @@ def _run_app(window: bool) -> int:
             signal.signal(signal.SIGINT, lambda *_: done.set())
             done.wait()
     finally:
-        for profile in store.list():
-            runner.stop(profile.id)
+        runner.stop_all()
         server.close()
         only.close()
     return 0

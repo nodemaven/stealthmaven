@@ -202,7 +202,7 @@ export function problem(p, loginSaved) {
     return {
       at: 3,
       text: `Same IP as ${p.shared.name}`,
-      why: `That account was opened from it: ${ago(p.shared.at)}. ${p.site} could connect the two.`,
+      why: `That account was opened from it: ${ago(p.shared.at)}. ${p.site} could connect the two.${p.shared.banned ? " It is marked as banned." : ""}`,
       fix: canChangeIp(p) ? "ip" : "edit",
     };
   }

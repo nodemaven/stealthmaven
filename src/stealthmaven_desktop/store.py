@@ -17,13 +17,15 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import exitos, history
+from . import copies, exitos, history
 
 ENGINES = ("patchright", "chrome", "camoufox")
 PROXY_KINDS = ("nodemaven", "custom", "none")
+NOT_A_DAY = "banned: a day that has come, as in 2026-01-31, or empty"
 _NAME = re.compile(r"^\S(.{0,98}\S)?$")
 _COUNTRY = re.compile(r"^[a-z]{2}$")
 
@@ -67,6 +69,8 @@ class Profile:
     pinned_locale: str = ""
     #: What the person let this profile share: "<the other's id> <IP, as history.net_of>".
     shares: list[str] = field(default_factory=list)
+    #: The day the site banned the account, as 2026-01-31. '' for one that is not.
+    banned: str = ""
     created: float = field(default_factory=time.time)
     last_used: float = 0.0
 
@@ -82,9 +86,19 @@ class Profile:
             raise ValueError("country: two lowercase letters, such as us")
         if self.exit_os and self.exit_os not in exitos.NAMES:
             raise ValueError(f"exit system: one of {', '.join(exitos.NAMES)}, or empty")
+        if self.banned:
+            self._check_banned()
         # Whatever the kind: the URL is saved with the profile either way.
         if self.proxy_url or self.proxy_kind == "custom":
             self._check_custom_proxy()
+
+    def _check_banned(self) -> None:
+        try:
+            day = date.fromisoformat(self.banned)
+        except ValueError:
+            day = None
+        if day is None or self.banned != day.isoformat():
+            raise ValueError(NOT_A_DAY)
 
     def _check_custom_proxy(self) -> None:
         _, password = split_password(self.proxy_url)
@@ -310,14 +324,36 @@ class Store:
                 return
             if now:
                 history.mark(conn, now[0], until=time.time())
-            # The open browser is on the site it started with, whatever the profile says now.
+            # The open browser is the one that started, on the site it started with.
             site = now[1].get("site", profile.site) if now else profile.site
+            if now and "browser" in now[1]:
+                data["browser"] = now[1]["browser"]
             history.add(conn, profile.id, "ip", ip, site, up=True, **data)
 
     def drop_unopened(self, profile_id: str) -> None:
         """Forget starts that ended without a browser: no site saw them."""
         with self._db() as conn:
             history.drop_unopened(conn, profile_id)
+
+    def history_between(self, profile_id: str, start: float, end: float) -> dict:
+        with self._db() as conn:
+            return history.between(conn, profile_id, start, end)
+
+    def settings(self) -> dict:
+        """The app's own settings; a file that cannot be read counts as none."""
+        try:
+            said = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            said = {}
+        when = said.get("copies") if isinstance(said, dict) else None
+        return {"copies": when if when in copies.WHEN else copies.WHEN[0]}
+
+    def set_copies(self, when: str) -> None:
+        if when not in copies.WHEN:
+            raise ValueError(f"when: one of {', '.join(copies.WHEN)}")
+        ready = self.root / "settings.tmp"
+        ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
+        os.replace(ready, self.root / "settings.json")
 
     def history(self, profile_id: str, before: int | None = None) -> list[dict]:
         with self._db() as conn:
@@ -369,14 +405,14 @@ class Store:
         if folder.exists():
             try:
                 # Fails while any file in it is open, before anything is lost.
-                self._patiently(lambda: folder.rename(going))
+                copies.patiently(lambda: folder.rename(going))
             except OSError:
                 raise RuntimeError(
                     "another program is using the profile's files; nothing was deleted, try again"
                 ) from None
         if going.exists():
             try:
-                self._patiently(lambda: shutil.rmtree(going))
+                copies.patiently(lambda: shutil.rmtree(going))
             except OSError:
                 raise RuntimeError(
                     f"part of the browser data could not be deleted, in {going}; delete again"
@@ -384,14 +420,3 @@ class Store:
         with self._db() as conn:
             conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
             history.delete(conn, profile_id)
-
-    @staticmethod
-    def _patiently(action, attempts: int = 5) -> None:
-        """An antivirus or a closing browser holds a file for a moment only."""
-        for left in reversed(range(attempts)):
-            try:
-                return action()
-            except OSError:
-                if not left:
-                    raise
-                time.sleep(0.3)

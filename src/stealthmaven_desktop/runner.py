@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import history
@@ -20,6 +22,8 @@ START_TIMEOUT = 120.0
 #: For the first start on a machine, which downloads the browser.
 INSTALL_TIMEOUT = 3600.0
 CANCELLED = "the start was cancelled"
+#: How long a stop waits for a closed browser's data to be copied.
+COPY_TIMEOUT = 900.0
 #: How a start ends without a browser.
 ENDED = ("failed", "moved", "shared")
 
@@ -112,6 +116,19 @@ class Runner:
                 finally:
                     ready.unlink()
         raise RuntimeError("the profile is already running")
+
+    @contextmanager
+    def held(self, profile_id: str) -> Iterator[None]:
+        """Keep the profile from starting while its browser data is worked on. Refused
+        while it runs."""
+        self._reserve(profile_id)
+        lock, status, _ = self._paths(profile_id)
+        try:
+            status.write_text(json.dumps({"state": "saving"}), encoding="utf-8")
+            yield
+        finally:
+            status.unlink(missing_ok=True)
+            lock.unlink(missing_ok=True)
 
     def status(self, profile_id: str) -> dict:
         lock, status, _ = self._paths(profile_id)
@@ -271,13 +288,28 @@ class Runner:
                 "an antivirus may have removed it"
             ) from exc
 
-    def stop(self, profile_id: str, timeout: float = 20.0) -> None:
+    def stop_all(self) -> None:
+        """Close every browser before the app ends. All are told at once, and the copies
+        they make are not waited for: those processes end by themselves."""
+        running = [p.id for p in self.store.list() if self._paths(p.id)[0].exists()]
+        for profile_id in running:
+            self._paths(profile_id)[2].write_text("1")
+        for profile_id in running:
+            self.stop(profile_id, copied=False)
+
+    def stop(self, profile_id: str, timeout: float = 20.0, copied: bool = True) -> None:
+        """Close the profile's browser. With `copied`, return once its data is copied too."""
         lock, _, stop = self._paths(profile_id)
         if not lock.exists():
             return
         stop.write_text("1")
-        deadline = time.monotonic() + timeout
-        while (owner := self._owner(lock)) and time.monotonic() < deadline:
+        began = time.monotonic()
+        while (owner := self._owner(lock)) and time.monotonic() < began + timeout:
+            if self.status(profile_id)["state"] == "saving":
+                if not copied:
+                    self._procs.pop(profile_id, None)
+                    return
+                timeout = COPY_TIMEOUT  # the browser has closed
             time.sleep(0.25)
         if owner.get("starting"):
             return  # no process of its own yet, only this app's name on the lock

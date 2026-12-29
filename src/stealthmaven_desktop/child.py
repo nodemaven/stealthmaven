@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from . import copies
 from .cookies import load_into
 from .store import Profile, Store
 
@@ -232,10 +233,10 @@ class Opening:
             )
         self.event = event
 
-    def up(self) -> None:
+    def up(self, version: str | None = None) -> None:
         if self.event is None:  # an exit that cannot be looked up
             self.event = self.store.note(self.profile.id, "opened")
-        self.store.mark(self.event, up=True)
+        self.store.mark(self.event, up=True, **({"browser": version} if version else {}))
         self.told = time.monotonic()
 
     def __enter__(self) -> Opening:
@@ -265,10 +266,11 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
     folder = store.profile_dir(profile_id)
     status, stop = folder / "status.json", folder / "stop"
     stop.unlink(missing_ok=True)
+    copies.settle(folder)
     os.environ["STEALTHMAVEN_HOME"] = str(root)
     os.environ.pop("STEALTHMAVEN_PROXY", None)
 
-    from stealthmaven import install, launch
+    from stealthmaven import install, launch, useragent
 
     # The first start on a machine downloads the browser, which may take many minutes.
     install.on_download = lambda running: _write(
@@ -290,7 +292,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         _write(status, {"state": "failed", "error": str(exc)[:500]})
         return EXIT_FAILED
     with opening, browser:
-        opening.up()
+        opening.up(useragent.running_version(browser.context))
         if browser.screen is None:
             hand_over(browser.context, chromium=profile.family == "patchright")
         ident = browser.identity
@@ -304,6 +306,8 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         profile.last_used = time.time()
         store.update(profile)
         imported, refused = load_into(browser.context, folder)
+        if imported:
+            store.note(profile_id, "cookies", count=imported)
         cookie_error = None
         if refused:
             names = ", ".join(refused[:3])
@@ -329,6 +333,10 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         if not cdp:  # a script opens its own pages
             open_site(browser.context, opening.profile.site)  # the one that was checked
         wait_until_closed(browser.context, stop, beat=opening.beat)
+    saving = {"state": "saving"}
+    why = copies.after_close(folder, store.settings()["copies"], lambda: _write(status, saving))
+    if why:
+        store.note(profile_id, "no-copy", why=why)
     status.unlink(missing_ok=True)
     stop.unlink(missing_ok=True)
     return 0

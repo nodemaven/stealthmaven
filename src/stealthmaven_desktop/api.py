@@ -15,22 +15,26 @@ import importlib.util
 import json
 import re
 import secrets as token_bytes
+import shutil
 import sys
 import threading
 import time
 import traceback
+import zipfile
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import cookies as cookie_files
-from . import exitos, history, proxycheck
+from . import copies, exitos, history, proxycheck
 from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets, nodemaven_login
 from .runner import Runner
-from .store import Profile, Store, private_write, split_password
+from .store import NOT_A_DAY, Profile, Store, private_write, split_password
 
 STATIC = Path(__file__).parent / "ui"
 MAX_BODY = 20_000_000  # a cookie file of a long-used browser runs to several MB
@@ -50,7 +54,7 @@ _FILES = {
     "app.css": "text/css; charset=utf-8",
 }
 _ROUTE = re.compile(
-    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|keep-ip|cookies|check|history))?$"
+    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|keep-ip|cookies|copies|check|history))?$"
 )
 
 
@@ -143,6 +147,9 @@ class Agent:
                     value, password = split_password(value)
                 except ValueError as exc:
                     raise ApiError(400, str(exc)) from None
+            if key == "banned" and value > date.today().isoformat():
+                # Here and not at every save: a clock set back must not lock the profile.
+                raise ApiError(400, NOT_A_DAY)
             setattr(profile, key, value)
         return password
 
@@ -186,6 +193,9 @@ class Agent:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         changed = [k for k in body if known[k] != getattr(profile, k)]
+        if "banned" in changed:
+            changed.remove("banned")
+            self.store.note(profile_id, "banned", day=profile.banned)
         if password and "proxy_url" not in changed:
             changed.append("proxy_url")
         if changed:
@@ -284,11 +294,53 @@ class Agent:
 
     def history(self, profile_id: str, query: dict) -> dict:
         self._profile(profile_id)
+        if "from" in query or "to" in query:
+            start, end = query.get("from", ""), query.get("to", "")
+            if not all(re.fullmatch(r"[0-9]{1,12}", t) for t in (start, end)):
+                raise ApiError(400, "from and to: expected both, in seconds since 1970")
+            return self.store.history_between(profile_id, int(start), int(end))
         before = query.get("before")
         if before is not None and not re.fullmatch(r"[0-9]{1,18}", before):
             raise ApiError(400, "before: expected the id of an event")
         events = self.store.history(profile_id, before and int(before))
         return {"events": events, "more": len(events) == history.PAGE}
+
+    def copies(self, profile_id: str, body: dict | None = None) -> dict:
+        """The copies of the browser data; with `copy`, go back to that one."""
+        self._profile(profile_id)
+        folder = self.store.profile_dir(profile_id)
+        found = copies.listed(folder)
+        if body is None:
+            return {"copies": found}
+        copy = next((c for c in found if c["id"] == body.get("copy")), None)
+        if not copy:
+            raise ApiError(400, "copy: expected the id of one of the profile's copies")
+        try:
+            with self.runner.held(profile_id):
+                unread = copies.go_back(folder, copy["id"])
+        except RuntimeError as exc:
+            raise ApiError(409, str(exc)) from exc
+        except (OSError, zipfile.BadZipFile, zlib.error) as exc:
+            why = getattr(exc, "strerror", None) or exc  # without a path
+            raise ApiError(500, f"could not go back, nothing was changed: {why}") from exc
+        self.store.note(profile_id, "restored", copied=copy["at"], unread=unread)
+        return {"copies": copies.listed(folder)}
+
+    def copy_settings(self, body: dict | None) -> dict:
+        """When copies are made, and how much space all of them take. `full` says that
+        the disk has no room for more."""
+        if body is not None:
+            try:
+                self.store.set_copies(body.get("when"))
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+        root = self.store.root
+        folders = (f.parent for f in (root / "profiles").glob("*/copies"))
+        return {
+            "when": self.store.settings()["copies"],
+            "size": sum(c["size"] for folder in folders for c in copies.listed(folder)),
+            "full": shutil.disk_usage(root).free < copies.SPARE,
+        }
 
     def _pin(self, profile_id: str, country: str = "") -> dict:
         profile = self._profile(profile_id)
@@ -561,6 +613,8 @@ def _handler(agent: Agent, token: str):
             elif path == "/api/v1/settings/nodemaven":
                 if method in ("GET", "POST"):
                     return agent.nodemaven(body if method == "POST" else None)
+            elif path == "/api/v1/settings/copies" and method in ("GET", "POST"):
+                return agent.copy_settings(body if method == "POST" else None)
             elif m := _ROUTE.match(path):
                 pid, action = m.group(1), m.group(2)
                 if action is None:
@@ -578,6 +632,8 @@ def _handler(agent: Agent, token: str):
                     return agent.repin(pid, body)
                 elif method == "POST" and action == "keep-ip":
                     return agent.keep_ip(pid, body or {})
+                elif action == "copies" and method in ("GET", "POST"):
+                    return agent.copies(pid, body or {} if method == "POST" else None)
                 elif method == "GET" and action == "history":
                     return agent.history(pid, q)
                 elif method == "POST" and action in ("stop", "check"):
