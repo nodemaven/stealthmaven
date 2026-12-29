@@ -30,7 +30,7 @@ Report the persona's GPU in WebGL.
    return true;
  }
  
-+// The same for a line of printable ASCII.
++// The same for a line of printable ASCII. An empty one is the same as none.
 +bool ReadLine(const DictValue& dict,
 +              std::string_view key,
 +              span<char> out) {
@@ -38,7 +38,7 @@ Report the persona's GPU in WebGL.
 +    return true;
 +  }
 +  const std::string* value = dict.FindString(key);
-+  if (!value || value->empty() || value->size() >= out.size() ||
++  if (!value || value->size() >= out.size() ||
 +      !std::ranges::all_of(*value, IsAsciiPrintable<char>)) {
 +    return false;
 +  }

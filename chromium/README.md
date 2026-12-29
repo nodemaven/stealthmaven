@@ -12,7 +12,7 @@ process in read-only shared memory, so pages, frames and all kinds of workers ag
 {"schema": 1, "hardware": {"renderer": "ANGLE (...)", "cores": 8, "memory": 16}}
 ```
 
-- A value left out is the computer's own. Without the variable nothing changes.
+- A value left out, or an empty name, is the computer's own. Without the variable nothing changes.
 - The GPU has to share the maker and the WebGPU architecture of the real one, which pages
   still draw with. `stealthmaven/persona.py` picks sets like that.
 - The screen stays the real one: a maximized window would show its size anyway.

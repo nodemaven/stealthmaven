@@ -97,6 +97,12 @@ def test_a_seed_that_could_not_be_loaded_again_is_refused(seed):
         generate(HOST, seed=seed)
 
 
+def test_a_computer_without_a_gpu_survives_the_disk(tmp_path):
+    made = generate(Hardware("", "", 8, 16))
+    persona.save(made, tmp_path)
+    assert persona.load(tmp_path) == made
+
+
 def test_a_persona_survives_the_disk(tmp_path):
     made = generate(HOST)
     persona.save(made, tmp_path)
