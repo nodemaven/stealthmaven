@@ -602,6 +602,7 @@ def test_cookies_refused_and_a_profile_left_behind_are_both_told(app, window, mo
     page.locator("textarea[id*=cookies]").fill("not cookies")
     page.get_by_role("button", name="Only create").click()
     page.get_by_text("shop was created without them").wait_for()
+    assert [p.name for p in app.store.list()] == ["shop"]
 
 
 def test_a_question_has_a_name(app, window):
