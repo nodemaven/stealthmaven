@@ -10,7 +10,19 @@ Show pages only the fonts Windows comes with when there is a persona.
  #include <memory>
  #include <optional>
  #include <string>
-@@ -32,6 +33,35 @@ constexpr int kSchema = 1;
+@@ -23,6 +24,11 @@
+ #include "base/process/process.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "base/win/windows_version.h"
++#endif
+ 
+ namespace base {
+ 
+@@ -32,8 +38,53 @@ constexpr int kSchema = 1;
  constexpr int kMaxCores = 1024;
  constexpr int kMaxMemoryGb = 4096;
  
@@ -19,48 +31,65 @@ Show pages only the fonts Windows comes with when there is a persona.
 +// which come with a language, are left out. A final * stands for any ending.
 +constexpr auto kWindowsFonts = std::to_array<std::string_view>({
 +    "ArialMT", "Arial-*", "Bahnschrift*", "Calibri", "Calibri-*", "Cambria",
-+    "Cambria-*", "CambriaMath", "Candara", "Candara-*", "CascadiaCode*",
-+    "CascadiaMono*", "ComicSansMS", "ComicSansMS-*", "Consolas", "Consolas-*",
-+    "Constantia", "Constantia-*", "Corbel", "Corbel-*", "CorbelLight",
-+    "CorbelLight-*", "CourierNewPSMT", "CourierNewPS-*", "Ebrima", "Ebrima-*",
-+    "FranklinGothic-Medium", "FranklinGothic-MediumItalic", "Gabriola",
-+    "Gadugi", "Gadugi-*", "Georgia", "Georgia-*", "HoloLensMDL2Assets",
-+    "Impact", "InkFree", "JavaneseText", "LeelawadeeUI", "LeelawadeeUI-*",
-+    "LucidaConsole", "LucidaSansUnicode", "MS-Gothic", "MS-PGothic",
-+    "MS-UIGothic", "MVBoli", "MalgunGothic*", "Marlett", "Microsoft Himalaya",
-+    "Microsoft-Yi-Baiti", "MicrosoftJhengHei*", "MicrosoftNewTaiLue",
-+    "MicrosoftNewTaiLue-*", "MicrosoftPhagsPa", "MicrosoftPhagsPa-*",
-+    "MicrosoftSansSerif", "MicrosoftTaiLe", "MicrosoftTaiLe-*",
-+    "MicrosoftYaHei*", "Ming-Lt-HKSCS-ExtB", "MingLiU-ExtB", "MongolianBaiti",
-+    "MyanmarText", "MyanmarText-*", "NSimSun", "NirmalaUI", "NirmalaUI-*",
-+    "PMingLiU-ExtB", "PalatinoLinotype-*", "SegoeFluentIcons",
-+    "SegoeMDL2Assets", "SegoePrint", "SegoePrint-*", "SegoeScript",
-+    "SegoeScript-*", "SegoeUI", "SegoeUI-*", "SegoeUIBlack", "SegoeUIBlack-*",
-+    "SegoeUIEmoji", "SegoeUIHistoric", "SegoeUISymbol", "SegoeUIVariable*",
-+    "SimSun", "SimSun-ExtB", "Sitka*", "Sylfaen", "SymbolMT", "Tahoma",
-+    "Tahoma-*", "TimesNewRomanPSMT", "TimesNewRomanPS-*", "Trebuchet-*",
-+    "TrebuchetMS", "TrebuchetMS-*", "Verdana", "Verdana-*", "Webdings",
-+    "Wingdings-Regular", "YuGothic-*", "YuGothicUI-*",
++    "Cambria-*", "CambriaMath", "Candara", "Candara-*", "ComicSansMS",
++    "ComicSansMS-*", "Consolas", "Consolas-*", "Constantia", "Constantia-*",
++    "Corbel", "Corbel-*", "CorbelLight", "CorbelLight-*", "CourierNewPSMT",
++    "CourierNewPS-*", "Ebrima", "Ebrima-*", "FranklinGothic-Medium",
++    "FranklinGothic-MediumItalic", "Gabriola", "Gadugi", "Gadugi-*", "Georgia",
++    "Georgia-*", "HoloLensMDL2Assets", "Impact", "InkFree", "JavaneseText",
++    "LeelawadeeUI", "LeelawadeeUI-*", "LucidaConsole", "LucidaSansUnicode",
++    "MS-Gothic", "MS-PGothic", "MS-UIGothic", "MVBoli", "MalgunGothic*",
++    "Marlett", "Microsoft Himalaya", "Microsoft-Yi-Baiti", "MicrosoftJhengHei*",
++    "MicrosoftNewTaiLue", "MicrosoftNewTaiLue-*", "MicrosoftPhagsPa",
++    "MicrosoftPhagsPa-*", "MicrosoftSansSerif", "MicrosoftTaiLe",
++    "MicrosoftTaiLe-*", "MicrosoftYaHei*", "Ming-Lt-HKSCS-ExtB", "MingLiU-ExtB",
++    "MongolianBaiti", "MyanmarText", "MyanmarText-*", "NSimSun", "NirmalaUI",
++    "NirmalaUI-*", "PMingLiU-ExtB", "PalatinoLinotype-*", "SegoeMDL2Assets",
++    "SegoePrint", "SegoePrint-*", "SegoeScript", "SegoeScript-*", "SegoeUI",
++    "SegoeUI-*", "SegoeUIBlack", "SegoeUIBlack-*", "SegoeUIEmoji",
++    "SegoeUIHistoric", "SegoeUISymbol", "SimSun", "SimSun-ExtB", "Sitka*",
++    "Sylfaen", "SymbolMT", "Tahoma", "Tahoma-*", "TimesNewRomanPSMT",
++    "TimesNewRomanPS-*", "Trebuchet-*", "TrebuchetMS", "TrebuchetMS-*",
++    "Verdana", "Verdana-*", "Webdings", "Wingdings-Regular", "YuGothic-*",
++    "YuGothicUI-*",
++});
++
++// Windows 11 adds these. On Windows 10 they come with other programs.
++constexpr auto kWindows11Fonts = std::to_array<std::string_view>({
++    "Cascadia*",
++    "SegoeFluentIcons",
++    "SegoeUIVariable*",
 +});
 +
  constinit Persona g_persona;
  
- // Reads a whole number from 1 to `max` into `out`. A missing one is fine and
-@@ -134,6 +164,19 @@ void InitializePersonaInChild(const CommandLine& command_line) {
-   g_persona = *persona;
- }
- 
-+bool PersonaShowsFont(std::string_view postscript_name) {
-+  // A font without a name cannot be judged, and hiding it could leave text
-+  // with no font at all.
-+  if (!g_persona.active || postscript_name.empty()) {
-+    return true;
-+  }
-+  return std::ranges::any_of(kWindowsFonts, [&](std::string_view font) {
++template <size_t N>
++bool HasFont(const std::array<std::string_view, N>& fonts,
++             std::string_view postscript_name) {
++  return std::ranges::any_of(fonts, [&](std::string_view font) {
 +    return font.ends_with('*')
 +               ? postscript_name.starts_with(font.substr(0, font.size() - 1))
 +               : postscript_name == font;
 +  });
++}
++
+ // Reads a whole number from 1 to `max` into `out`. A missing one is fine and
+ // leaves `out` alone; false for anything else.
+ bool ReadNumber(const DictValue& dict,
+@@ -134,6 +185,18 @@ void InitializePersonaInChild(const CommandLine& command_line) {
+   g_persona = *persona;
+ }
+ 
++bool PersonaShowsFont(std::string_view postscript_name) {
++  if (!g_persona.active || HasFont(kWindowsFonts, postscript_name)) {
++    return true;
++  }
++#if BUILDFLAG(IS_WIN)
++  return win::GetVersion() >= win::Version::WIN11 &&
++         HasFont(kWindows11Fonts, postscript_name);
++#else
++  return false;
++#endif
 +}
 +
  const Persona& GetPersona() {
@@ -76,13 +105,14 @@ Show pages only the fonts Windows comes with when there is a persona.
  
  #include "base/base_export.h"
  #include "base/memory/read_only_shared_memory_region.h"
-@@ -48,6 +49,11 @@ BASE_EXPORT void InitializePersonaInChild(const CommandLine& command_line);
+@@ -48,6 +49,12 @@ BASE_EXPORT void InitializePersonaInChild(const CommandLine& command_line);
  // All zeros without a persona file.
  BASE_EXPORT const Persona& GetPersona();
  
 +// Whether a page may see the installed font with this PostScript name. With a
 +// persona these are the fonts Windows itself comes with: the ones added since
-+// tell this computer from others, the same way in every profile.
++// tell this computer from others, the same way in every profile. A font with no
++// name is not one of them.
 +BASE_EXPORT bool PersonaShowsFont(std::string_view postscript_name);
 +
  // For launching children. Invalid without a persona file.
@@ -125,9 +155,9 @@ Show pages only the fonts Windows comes with when there is a persona.
 +  // to ask for one.
 +  if (alternate_font_name != AlternateFontName::kLastResort) {
 +    SkString postscript_name;
-+    if (typeface->getPostScriptName(&postscript_name) &&
-+        !base::PersonaShowsFont(
-+            std::string_view(postscript_name.c_str(), postscript_name.size()))) {
++    typeface->getPostScriptName(&postscript_name);
++    if (!base::PersonaShowsFont(std::string_view(postscript_name.c_str(),
++                                                 postscript_name.size()))) {
 +      return nullptr;
 +    }
 +  }
