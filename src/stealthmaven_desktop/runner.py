@@ -18,6 +18,7 @@ from .store import Store
 START_TIMEOUT = 120.0
 #: For the first start on a machine, which downloads the browser.
 INSTALL_TIMEOUT = 3600.0
+CANCELLED = "the start was cancelled"
 
 
 def born(pid: int) -> str:
@@ -69,8 +70,8 @@ class Runner:
         self.secrets = secrets
         self.lookup = lookup
         self._procs: dict[str, subprocess.Popen] = {}
-        #: Why the last start of a profile failed, shown until the next one.
-        self._failures: dict[str, str] = {}
+        #: Why the last start of a profile ended without a browser, until the next one.
+        self._failures: dict[str, dict] = {}
         #: Held while a lock file is judged, taken or cleared: requests come in threads.
         self._locks = threading.RLock()
 
@@ -109,8 +110,7 @@ class Runner:
 
     def status(self, profile_id: str) -> dict:
         lock, status, _ = self._paths(profile_id)
-        why = self._failures.get(profile_id)
-        stopped = {"state": "stopped", **({"error": why} if why else {})}
+        stopped = {"state": "stopped", **self._failures.get(profile_id, {})}
         with self._locks:
             if not lock.exists():
                 return stopped
@@ -134,9 +134,7 @@ class Runner:
         if profile.proxy_kind == "nodemaven":
             login, password = nodemaven_login(self.secrets)
             if not (login and password):
-                raise RuntimeError(
-                    "no NodeMaven proxy login saved; add it with the NodeMaven login button"
-                )
+                raise RuntimeError("no NodeMaven proxy login saved; add it in Settings")
             env["NODEMAVEN_LOGIN"], env["NODEMAVEN_PASSWORD"] = login, password
         if self.secrets and profile.proxy_kind == "custom":
             env["SMD_PROXY_PASSWORD"] = self.secrets.get(Secrets.proxy_key(profile_id)) or ""
@@ -148,9 +146,14 @@ class Runner:
         self._reserve(profile_id)
         self._failures.pop(profile_id, None)
         state = self._start(profile_id, timeout, cdp)
-        if state["state"] != "running":
-            self._failures[profile_id] = state["error"]
+        if state["state"] != "running" and state.get("error") != CANCELLED:
+            why = {k: state[k] for k in ("error", "country") if k in state}
+            self._failures[profile_id] = {**why, "reason": state["state"]}
         return state
+
+    def forget(self, profile_id: str) -> None:
+        """Drop the reason of the last failed start: it no longer holds."""
+        self._failures.pop(profile_id, None)
 
     def _start(self, profile_id: str, timeout: float, cdp: bool) -> dict:
         lock, status, _ = self._paths(profile_id)
@@ -195,7 +198,7 @@ class Runner:
         if state.get("state") in ("failed", "moved"):
             return state
         if profile_id not in self._procs:
-            return {"state": "failed", "error": "the start was cancelled"}
+            return {"state": "failed", "error": CANCELLED}
         return {
             "state": "failed",
             "error": "the browser process ended at start; see child.log in the profile folder",

@@ -83,4 +83,4 @@ def test_a_pinned_country_that_moved_is_a_warning(tmp_path, gateway):
     store, secrets = Store(tmp_path), Secrets(MemoryBackend())
     p = _profile(store, secrets, gateway, "p@ss")
     p.pinned_country = "de"
-    assert "pinned to de" in proxycheck.check(store, secrets, p)["warning"]
+    assert "exit in de" in proxycheck.check(store, secrets, p)["warning"]

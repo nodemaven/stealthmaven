@@ -19,13 +19,15 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import asdict, fields
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import cookies as cookie_files
-from . import proxycheck
+from . import exitos, proxycheck
 from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets, nodemaven_login
 from .runner import Runner
 from .store import Profile, Store, private_write, split_password
@@ -43,6 +45,7 @@ _EDITABLE = {f.name for f in fields(Profile)} - {
 _FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "lib.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
 }
 _ROUTE = re.compile(
@@ -65,10 +68,30 @@ class Agent:
 
     def __init__(self, store: Store, runner: Runner, secrets: Secrets):
         self.store, self.runner, self.secrets = store, runner, secrets
+        #: The last answer of `check` for each profile, while it speaks of its present exit.
+        self._checks: dict[str, dict] = {}
+        #: Raised by whatever gives a profile another exit; a check under way is then void.
+        self._exits: dict[str, int] = {}
+        #: Exits being checked before a start or looked for: how many were tried, None before
+        #: the search itself, and a way to end it.
+        self._searches: dict[str, dict] = {}
+        self._search_lock = threading.Lock()
+
+    def _another_exit(self, profile_id: str) -> None:
+        self._exits[profile_id] = self._exits.get(profile_id, 0) + 1
+        self._checks.pop(profile_id, None)
+        self.runner.forget(profile_id)
+        if search := self._searches.get(profile_id):
+            search["changed"] = True
+            search["cancel"].set()
 
     def _view(self, profile: Profile) -> dict:
         data = asdict(profile)
         data["status"] = self.runner.status(profile.id)
+        data["check"] = self._checks.get(profile.id)
+        search = self._searches.get(profile.id)
+        ended = not search or search["cancel"].is_set()
+        data["search"] = None if ended else {"tried": search["tried"]}
         return data
 
     def list(self, query: dict) -> dict:
@@ -124,6 +147,7 @@ class Agent:
         profile = self._profile(profile_id)
         before = profile.proxy_url
         source = (profile.proxy_kind, profile.country, profile.proxy_url)
+        system = profile.wanted_os
         password = self._apply(profile, body)
         if source != (profile.proxy_kind, profile.country, profile.proxy_url):
             self._unpin(profile)  # another proxy exits elsewhere on purpose
@@ -131,6 +155,9 @@ class Agent:
             self.store.update(profile)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
+        now = (profile.proxy_kind, profile.country, profile.proxy_url)
+        if password or source != now or system != profile.wanted_os:
+            self._another_exit(profile_id)  # what is known says nothing of what is asked now
         if password:
             try:
                 self.secrets.set(Secrets.proxy_key(profile.id), password)
@@ -149,16 +176,26 @@ class Agent:
         except RuntimeError as exc:
             raise ApiError(409, str(exc)) from exc
         self.secrets.delete(Secrets.proxy_key(profile_id))
+        self._another_exit(profile_id)
         return {"deleted": profile_id}
 
     def start(self, profile_id: str, body: dict) -> dict:
-        self._profile(profile_id)
+        profile = self._profile(profile_id)
+        if profile.wanted_os and self.runner.status(profile_id)["state"] == "stopped":
+            self._fit_system(profile_id)
         try:
             state = self.runner.start(profile_id, cdp=body.get("cdp") is True)
         except RuntimeError as exc:
             raise ApiError(409, str(exc)) from exc
+        # The start has just looked the exit up; an older check may say something else.
+        last = self._checks.pop(profile_id, None) or {}
         if state["state"] != "running":
             raise ApiError(502, state["error"])
+        if country := state.get("exit_country"):
+            place = {"country": country, "city": state.get("exit_city"), "ip": state.get("ip")}
+            if last.get("ip") == place["ip"] and "os" in last:
+                place["os"] = last["os"]
+            self._checks[profile_id] = {"ok": True, **place, "at": time.time()}
         return state
 
     def status(self, profile_id: str) -> dict:
@@ -167,14 +204,28 @@ class Agent:
 
     def stop(self, profile_id: str) -> dict:
         self._profile(profile_id)
+        if search := self._searches.get(profile_id):
+            search["cancel"].set()
         self.runner.stop(profile_id)
         return self.runner.status(profile_id)
 
-    def repin(self, profile_id: str) -> dict:
-        """Forget the pinned exit: the next start pins whatever exit it gets."""
+    def repin(self, profile_id: str, body: dict | None = None) -> dict:
+        """Forget the pinned exit: the next start pins the exit it gets. With a `country`,
+        only an exit in that one."""
+        country = (body or {}).get("country", "")
+        if not (isinstance(country, str) and re.fullmatch(r"([a-z]{2})?", country)):
+            raise ApiError(400, "country: two lowercase letters, such as us")
         profile = self._profile(profile_id)
         self._unpin(profile)
+        profile.pinned_country = country
         self.store.update(profile)
+        self.runner.forget(profile_id)
+        last = self._checks.get(profile_id)
+        if last and last["ok"]:
+            last.pop("warning", None)
+            expected = profile.expected_country
+            if expected and last["country"] != expected:
+                last["warning"] = f"the profile has to exit in {expected}"
         return self._view(profile)
 
     @staticmethod
@@ -182,14 +233,94 @@ class Agent:
         profile.pinned_country = profile.pinned_timezone = profile.pinned_locale = ""
 
     def new_exit(self, profile_id: str) -> dict:
-        """Ask the proxy for another exit from the next start on, for one that is gone."""
+        """Ask the proxy for another exit from the next start on, for one that is gone. With
+        `exit_os` set, one through that system: this looks for up to a minute, and the
+        present exit stays when none is found."""
         from stealthmaven.proxy import new_session_id
 
-        self._profile(profile_id)
+        profile = self._profile(profile_id)
         if self.runner.status(profile_id)["state"] != "stopped":
             raise ApiError(409, "the profile is running; stop it first")
+        if profile.wanted_os:
+            with self._searching(profile_id) as search:
+                return self._find_exit(self._profile(profile_id), search)
         self.store.new_session(profile_id, new_session_id())
+        self._another_exit(profile_id)
         return self.repin(profile_id)
+
+    @contextmanager
+    def _searching(self, profile_id: str) -> Iterator[dict]:
+        search = {"tried": None, "cancel": threading.Event(), "changed": False}
+        with self._search_lock:
+            old = self._searches.get(profile_id)
+            if old and not old["cancel"].is_set():
+                raise ApiError(409, "already looking for an exit for this profile")
+            self._searches[profile_id] = search
+        try:
+            yield search
+        finally:
+            with self._search_lock:
+                if self._searches.get(profile_id) is search:
+                    del self._searches[profile_id]
+
+    @staticmethod
+    def _still_wanted(search: dict) -> None:
+        if search["changed"]:
+            raise ApiError(409, "the profile was changed meanwhile; try again")
+        if search["cancel"].is_set():
+            raise ApiError(409, "the search was cancelled")
+
+    def _fit_system(self, profile_id: str) -> None:
+        """Before a start: the exit has to run the system the profile asks for. A profile
+        never opened gets another exit by itself; an account keeps the IP it is known by,
+        and the person decides. A system that cannot be read stops nothing."""
+        with self._searching(profile_id) as search:
+            profile = self._profile(profile_id)
+            result = self._checks.get(profile_id) or {"at": 0}
+            if result.get("os") != profile.wanted_os or time.time() - result["at"] > 60:
+                result = self.check(profile_id)
+            self._still_wanted(search)
+            system = result.get("os")
+            unsteady = result.get("steady") is False  # an address for every connection
+            wrong = system and (system != profile.wanted_os or "warning" in result)
+            if not profile.last_used and (wrong or unsteady):
+                self._find_exit(profile, search)
+            elif system and system != profile.wanted_os:
+                raise ApiError(
+                    409,
+                    f"the exit runs {exitos.name(system)}, the profile asks for "
+                    f"{exitos.name(profile.wanted_os)}. Ask the proxy for a new IP, or "
+                    "let the profile take any system",
+                )
+
+    def _find_exit(self, profile: Profile, search: dict) -> dict:
+        from stealthmaven.proxy import new_session_id
+
+        _, tag = proxycheck.session(self.store, profile)
+        asked = replace(profile, pinned_country="")  # as for any new exit
+        search["tried"] = 0
+
+        def attempt(session: str) -> dict:
+            return proxycheck.check(self.store, self.secrets, asked, tag + session, fits=True)
+
+        try:
+            session, found = exitos.search(
+                profile.wanted_os,
+                attempt,
+                new_session_id,
+                search["cancel"].is_set,
+                lambda n: search.update(tried=n),
+            )
+        except RuntimeError as exc:
+            self._still_wanted(search)
+            raise ApiError(502, str(exc)) from exc
+        self._still_wanted(search)
+        if self.runner.status(profile.id)["state"] != "stopped":
+            raise ApiError(409, "the profile was started meanwhile; its exit stays")
+        self.store.new_session(profile.id, session)
+        self._another_exit(profile.id)
+        self._checks[profile.id] = {**found, "at": time.time()}
+        return self.repin(profile.id)
 
     def cookies(self, profile_id: str, body: dict) -> dict:
         """Queue cookies from a file's text; the profile's next start puts them in."""
@@ -206,11 +337,20 @@ class Agent:
         return {"queued": queued, "applies": "after a restart" if running else "at the next start"}
 
     def check(self, profile_id: str) -> dict:
+        exit_ = self._exits.get(profile_id)
         profile = self._profile(profile_id)
         try:
-            return proxycheck.check(self.store, self.secrets, profile)
+            result = proxycheck.check(self.store, self.secrets, profile)
         except (RuntimeError, ValueError) as exc:
             raise ApiError(400, str(exc)) from exc
+        if exit_ == self._exits.get(profile_id):
+            self._checks[profile_id] = {**result, "at": time.time()}
+            settled = result["ok"] and "warning" not in result
+            state = self.runner.status(profile_id)
+            refused = re.search(r"\b(407|402)\b", state.get("error", ""))
+            if settled and (state.get("reason") == "moved" or refused):
+                self.runner.forget(profile_id)
+        return result
 
     def nodemaven(self, body: dict | None) -> dict:
         if body is not None:
@@ -222,6 +362,9 @@ class Agent:
                 self.secrets.set(NODEMAVEN_PASSWORD, password.strip())
             except RuntimeError as exc:
                 raise ApiError(500, str(exc)) from None
+            for profile in self.store.list():
+                if profile.proxy_kind == "nodemaven":
+                    self._another_exit(profile.id)  # what the old login found says nothing now
         return {"configured": all(nodemaven_login(self.secrets))}
 
     def _profile(self, profile_id: str) -> Profile:
@@ -339,7 +482,9 @@ def _handler(agent: Agent, token: str):
                     return agent.start(pid, body or {})
                 elif method == "POST" and action == "new-exit":
                     return agent.new_exit(pid)
-                elif method == "POST" and action in ("stop", "repin", "check"):
+                elif method == "POST" and action == "repin":
+                    return agent.repin(pid, body)
+                elif method == "POST" and action in ("stop", "check"):
                     return getattr(agent, action)(pid)
                 elif method == "POST" and action == "cookies":
                     return agent.cookies(pid, body or {})
@@ -372,6 +517,7 @@ def _handler(agent: Agent, token: str):
 
 class ApiServer:
     def __init__(self, agent: Agent, root: Path):
+        self.agent = agent
         self.token = token_bytes.token_urlsafe(32)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler(agent, self.token))
         self.httpd.daemon_threads = True

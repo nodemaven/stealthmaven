@@ -42,7 +42,7 @@ def say(text: str) -> None:
     if sys.platform == "win32" and sys.executable.lower().endswith("pythonw.exe"):
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, text, "stealthmaven desktop", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, text, "NodeMaven browser", 0x40)
     else:
         print(text, file=sys.stderr)
 
@@ -64,7 +64,7 @@ def _run_app(window: bool) -> int:
     store = Store()
     only = one_copy(store.root)
     if only is None:
-        say("stealthmaven desktop is already open.")
+        say("NodeMaven browser is already open.")
         return 1
     secrets = Secrets()
     runner = Runner(store, secrets)
@@ -73,7 +73,7 @@ def _run_app(window: bool) -> int:
         if window:
             # The token rides in the fragment, which the browser never sends to the server.
             webview.create_window(
-                "stealthmaven desktop",
+                "NodeMaven browser",
                 f"{server.url}/#token={server.token}",
                 width=1200,
                 height=780,

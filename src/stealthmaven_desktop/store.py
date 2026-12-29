@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from . import exitos
+
 ENGINES = ("patchright", "chrome", "camoufox")
 PROXY_KINDS = ("nodemaven", "custom", "none")
 _NAME = re.compile(r"^\S(.{0,98}\S)?$")
@@ -48,6 +50,8 @@ class Profile:
     proxy_kind: str = "nodemaven"
     #: NodeMaven: two-letter country.
     country: str = ""
+    #: NodeMaven: the system of the exit device, a key of `exitos.NAMES`, '' for any.
+    exit_os: str = ""
     #: Custom proxy as scheme://user@host:port; its password is in the keyring.
     proxy_url: str = ""
     #: Fixed values instead of the ones taken from the exit ('' = from the exit).
@@ -70,6 +74,8 @@ class Profile:
             raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
         if self.country and not _COUNTRY.match(self.country):
             raise ValueError("country: two lowercase letters, such as us")
+        if self.exit_os and self.exit_os not in exitos.NAMES:
+            raise ValueError(f"exit system: one of {', '.join(exitos.NAMES)}, or empty")
         # Whatever the kind: the URL is saved with the profile either way.
         if self.proxy_url or self.proxy_kind == "custom":
             self._check_custom_proxy()
@@ -90,6 +96,17 @@ class Profile:
                     "custom proxy: SOCKS5 needs a fixed timezone and language, because "
                     "its exit cannot be looked up"
                 )
+
+    @property
+    def expected_country(self) -> str:
+        """Where the exit has to be: the country the account was opened from, or before
+        that the one asked of the proxy. '' for any."""
+        return self.pinned_country or (self.country if self.proxy_kind == "nodemaven" else "")
+
+    @property
+    def wanted_os(self) -> str:
+        """The system the exit has to run, '' for any."""
+        return self.exit_os if self.proxy_kind == "nodemaven" else ""
 
     @property
     def family(self) -> str:

@@ -8,6 +8,7 @@ import select
 import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -48,6 +49,10 @@ def test_moved_compares_the_exit_with_the_pinned_country():
     assert moved(p, "de") and not moved(p, "us") and not moved(p, "US")
     assert not moved(Profile(name="f"), "de")
     assert not moved(p, None)
+    chosen = Profile(name="g", country="us")
+    assert moved(chosen, "pl") and not moved(chosen, "us")
+    chosen.pinned_country = "pl"  # accepted by the person
+    assert moved(chosen, "us") and not moved(chosen, "pl")
 
 
 PAGE = b"<!doctype html><title>t</title><p>ok</p>"
@@ -227,3 +232,21 @@ def test_the_wait_goes_on_over_a_timeout_of_either_engine(tmp_path, engine):
 
     wait_until_closed(Context(), tmp_path / "stop")
     assert answers == []
+
+
+def test_a_start_waits_for_the_last_browser_to_be_gone(tmp_path):
+    from patchright.sync_api import sync_playwright
+
+    store = Store(tmp_path)
+    profile = store.add(Profile(name="a", proxy_kind="none", timezone="Asia/Tokyo"))
+    runner, said = Runner(store, lookup=False), []
+    with sync_playwright() as p:
+        folder = str(store.user_data(profile.id))
+        last = p.chromium.launch_persistent_context(folder, channel="chromium")
+        start = threading.Thread(target=lambda: said.append(runner.start(profile.id)))
+        start.start()
+        time.sleep(8)
+        last.close()
+        start.join(60)
+    runner.stop(profile.id)
+    assert said[0]["state"] == "running", said

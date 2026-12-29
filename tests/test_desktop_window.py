@@ -1,0 +1,589 @@
+"""The app's window: a real browser on the real API, with a runner that opens nothing."""
+
+import threading
+import time
+
+import pytest
+
+from stealthmaven_desktop import proxycheck
+from stealthmaven_desktop.api import Agent, ApiServer
+from stealthmaven_desktop.keystore import (
+    NODEMAVEN_LOGIN,
+    NODEMAVEN_PASSWORD,
+    MemoryBackend,
+    Secrets,
+)
+from stealthmaven_desktop.store import Profile, Store
+
+SECRET = "-".join(["not", "for", "the", "screen"])
+
+
+# patchright reports no page errors by itself.
+ERRORS = """() => { window.errors = [];
+  addEventListener("error", (e) => window.errors.push(e.message));
+  addEventListener("unhandledrejection", (e) => window.errors.push(String(e.reason))); }"""
+
+
+class Runner:
+    def __init__(self):
+        self.states, self.answers, self.calls = {}, {}, []
+        self.wait = 0
+
+    def status(self, pid):
+        return self.states.get(pid, {"state": "stopped"})
+
+    def start(self, pid, cdp=False):
+        self.calls.append(("start", pid))
+        time.sleep(self.wait)
+        state = self.answers.get(pid, {"state": "running", "exit_country": "us"})
+        why = {} if state["state"] == "running" else {"state": "stopped", "reason": state["state"]}
+        self.states[pid] = {**state, **why}
+        return state
+
+    def stop(self, pid):
+        self.calls.append(("stop", pid))
+        self.states.pop(pid, None)
+
+    def forget(self, pid):
+        if self.status(pid)["state"] == "stopped":
+            self.states.pop(pid, None)
+
+
+class App:
+    def __init__(self, root):
+        self.store, self.runner = Store(root), Runner()
+        self.secrets = Secrets(MemoryBackend())
+        self.server = ApiServer(Agent(self.store, self.runner, self.secrets), root).start()
+
+    def login(self):
+        self.secrets.set(NODEMAVEN_LOGIN, "u")
+        self.secrets.set(NODEMAVEN_PASSWORD, "p")
+
+    def add(self, name, **values):
+        return self.store.add(Profile(name=name, **values))
+
+
+@pytest.fixture(scope="module")
+def browser():
+    from patchright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chromium")
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def app(tmp_path):
+    app = App(tmp_path)
+    yield app
+    app.server.close()
+
+
+@pytest.fixture
+def window(app, browser):
+    opened = []
+
+    def show(width=1280, height=800, **options):
+        page = browser.new_page(viewport={"width": width, "height": height}, **options)
+        page.set_default_timeout(8000)
+        opened.append(page)
+        page.goto(f"{app.server.url}/#token={app.server.token}")
+        page.evaluate(ERRORS)
+        page.wait_for_selector("h1")
+        return page
+
+    yield show
+    for page in opened:
+        errors = page.evaluate("window.errors")
+        page.close()
+        assert errors == []
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """What the proxy check says, by profile name; a working proxy in the US otherwise."""
+    said = {}
+    good = {"ok": True, "ip": "192.0.2.7", "country": "us", "city": "Dallas", "ms": 400}
+    monkeypatch.setattr(proxycheck, "check", lambda s, k, p, *a, **kw: dict(said.get(p.name, good)))
+    return said
+
+
+def row(page, name):
+    return page.locator("tbody tr", has=page.get_by_role("button", name=name, exact=True))
+
+
+def test_the_first_run_leads_from_the_login_to_an_open_profile(app, window):
+    page = window()
+    assert page.locator("h1").inner_text() == "Open your first profile"
+    page.get_by_role("button", name="Save and create a profile").click()
+    page.get_by_text("Enter both the username and the password").wait_for()
+    page.get_by_label("Proxy Username").fill("u")
+    page.get_by_label("Proxy Password").fill(SECRET)
+    page.get_by_role("button", name="Save and create a profile").click()
+    page.get_by_role("button", name="Create and open").click()
+    page.get_by_text("Give it a name").wait_for()
+    page.keyboard.type("Shop")  # the field with the error has the focus
+    page.get_by_label("Country").select_option(label="Germany")
+    page.get_by_role("button", name="Create and open").click()
+    row(page, "Shop").get_by_text("Running").wait_for()
+    assert app.secrets.get(NODEMAVEN_PASSWORD) == SECRET
+    [made] = app.store.list()
+    assert (made.name, made.country, app.runner.calls) == ("Shop", "de", [("start", made.id)])
+
+
+def test_ready_is_said_only_after_a_check(app, window, answers):
+    app.login()
+    app.add("a", country="us")
+    page = window()
+    row(page, "a").get_by_text("Not checked yet").wait_for()
+    assert page.locator(".chain .good").count() == 0
+    page.get_by_role("button", name="Check 1").click()
+    row(page, "a").get_by_text("Ready").wait_for()
+    assert row(page, "a").locator(".chain .good").count() == 2
+    assert "Dallas" in row(page, "a").inner_text()
+
+
+def test_an_old_check_is_not_counted(app, window):
+    app.login()
+    p = app.add("a", country="us")
+    app.server.agent._checks[p.id] = {"ok": True, "country": "us", "at": time.time() - 4000}
+    page = window()
+    row(page, "a").get_by_text("Not checked yet").wait_for()
+
+
+def test_a_moved_profile_goes_back_or_stays_and_only_after_a_question(app, window, answers):
+    app.login()
+    p = app.add("a", country="us", pinned_country="us", last_used=1)
+    answers["a"] = {"ok": True, "country": "pl", "ip": "192.0.2.9", "warning": "x"}
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    needs = page.get_by_label("Needs you")
+    needs.get_by_text("Location moved from United States to Poland").wait_for()
+    needs.get_by_role("button", name="Get an IP in United States").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Cancel").click()
+    assert app.store.get(p.id).pinned_country == "us"
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.get_by_role("button", name="Keep Poland").click()
+    dialog.get_by_role("button", name="Keep Poland").click()
+    row(page, "a").get_by_text("Ready").wait_for()
+    assert app.store.get(p.id).pinned_country == "pl"
+
+
+def test_a_new_ip_closes_the_browser_first_and_is_checked(app, window, answers):
+    app.login()
+    p = app.add("a", country="us")
+    app.runner.states[p.id] = {"state": "running", "exit_country": "us"}
+    page = window()
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.get_by_role("button", name="More").click()
+    page.get_by_role("button", name="Change IP").click()
+    page.get_by_text("It will be closed first").wait_for()
+    page.get_by_role("button", name="Close it and change").click()
+    page.get_by_text("new IP in Dallas, United States").wait_for()
+    assert app.runner.calls == [("stop", p.id)]
+
+
+@pytest.mark.parametrize(
+    "error, text, offer",
+    [
+        ("the proxy answered: HTTP/1.1 407 Auth", "The proxy refused the login", "Add the login"),
+        ("the proxy answered: HTTP/1.1 402 Pay", "No traffic left on the proxy", "Check again"),
+        ("timed out", "Proxy does not answer", "Check again"),
+    ],
+)
+def test_the_offered_fix_is_one_that_can_help(app, window, answers, error, text, offer):
+    app.login()
+    app.add("a", country="us")
+    answers["a"] = {"ok": False, "error": error}
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    row(page, "a").get_by_text(text).wait_for()
+    row(page, "a").get_by_role("button", name=offer).wait_for()
+
+
+def test_a_failed_start_says_why_and_can_be_repeated(app, window):
+    app.login()
+    p = app.add("a", country="us")
+    app.runner.answers[p.id] = {"state": "failed", "error": "the browser file is gone"}
+    page = window()
+    row(page, "a").get_by_role("button", name="Start").click()
+    row(page, "a").get_by_role("button", name="See why").click()
+    page.get_by_text("the browser file is gone").first.wait_for()
+    del app.runner.answers[p.id]
+    page.get_by_role("button", name="Start again").click()
+    row(page, "a").get_by_text("Running").wait_for()
+
+
+def test_without_a_login_the_window_says_so_once(app, window):
+    for n in range(5):
+        app.add(f"p{n}", country="us")
+    page = window()
+    page.get_by_text("5 profiles cannot open").wait_for()
+    assert page.locator(".needs li").count() == 1
+
+
+def test_markup_in_names_and_errors_stays_text(app, window):
+    app.login()
+    name = "<img src=x onerror=document.title=1>"
+    p = app.add(name, country="us", notes=name, tags=[name], folder=name)
+    app.runner.states[p.id] = {"state": "stopped", "reason": "failed", "error": name}
+    page = window()
+    row(page, name).get_by_role("button", name=name, exact=True).click()
+    page.get_by_text("The browser did not start").wait_for()
+    assert page.locator("img").count() == 0 and page.title() == "NodeMaven browser"
+
+
+def test_a_redraw_keeps_what_the_person_is_typing(app, window):
+    app.login()
+    a = app.add("alpha", country="us")
+    app.add("beta", country="us")
+    page = window()
+    search = page.get_by_label("Search profiles")
+    search.press_sequentially("alp")
+    assert page.locator("tbody tr").count() == 1
+    search.press("ArrowLeft")
+    app.runner.states[a.id] = {"state": "running", "exit_country": "us"}
+    row(page, "alpha").get_by_text("Running").wait_for()
+    page.keyboard.type("x")
+    assert search.input_value() == "alxp"
+    page.get_by_role("button", name="Clear search").click()
+    page.get_by_role("button", name="New profile").click()
+    page.keyboard.type("half a na")
+    app.runner.states.clear()
+    page.wait_for_timeout(3500)  # longer than one round of polling
+    page.keyboard.type("me")
+    assert page.get_by_label("Name", exact=True).input_value() == "half a name"
+
+
+def test_editing_shows_the_saved_values_and_puts_an_error_at_its_field(app, window):
+    app.login()
+    app.add("taken", country="us")
+    p = app.add("b", country="de", tags=["x", "y"], notes="n", timezone="Europe/Berlin")
+    page = window()
+    row(page, "b").get_by_role("button", name="b", exact=True).click()
+    page.get_by_role("button", name="Edit").click()
+    assert page.get_by_label("Country").input_value() == "de"
+    assert page.get_by_label("Tags").input_value() == "x, y"
+    assert page.get_by_label("Time zone").input_value() == "Europe/Berlin"
+    page.get_by_label("Name", exact=True).fill("taken")
+    page.get_by_role("button", name="Save").click()
+    page.locator("small.error", has_text="Another profile has this name").wait_for()
+    page.get_by_label("Name", exact=True).fill("c")
+    page.get_by_role("button", name="Save").click()
+    row(page, "c").wait_for()
+    assert app.store.get(p.id).tags == ["x", "y"]
+
+
+def test_unreadable_cookies_leave_no_profile_behind(app, window):
+    app.login()
+    app.add("old", country="us")
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_label("Name", exact=True).fill("new")
+    page.get_by_text("All settings").click()
+    page.get_by_label("Cookies").fill("what is this")
+    page.get_by_role("button", name="Only create").click()
+    page.locator("#f-cookies[aria-invalid=true]").wait_for()
+    assert [p.name for p in app.store.list()] == ["old"]
+    page.get_by_label("Cookies").fill('[{"name": "a", "value": "b", "domain": "x.example"}]')
+    page.get_by_role("button", name="Only create").click()
+    row(page, "new").wait_for()
+    assert app.runner.calls == []
+
+
+def test_an_import_is_shown_first_without_passwords(app, window):
+    app.login()
+    app.add("old", country="us")
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_role("button", name="From a file").click()
+    lines = [
+        "name;country;proxy;folder",
+        "one;de;;Shops",
+        "old;us;;",
+        f"two;;host.example:80:login:{SECRET};",
+        f"three;;http://login:{SECRET}@host.example:80;",
+        f"four;;host.example:80:login:{SECRET};",
+        f"five;;host.example:80@login:{SECRET};",
+    ]
+    file = {"name": "p.csv", "mimeType": "text/csv", "buffer": "\n".join(lines).encode()}
+    page.locator("#f-file").set_input_files(file)
+    page.get_by_text("Same proxy as two").wait_for()
+    text = page.locator("main").inner_text()
+    assert SECRET not in text and "This name is taken" in text and len(app.store.list()) == 1
+    page.get_by_role("button", name="Create 5 profiles").click()
+    page.get_by_text("Created 4 of 5").wait_for()
+    assert SECRET not in page.locator("body").inner_text()
+    assert [p.name for p in app.store.list()] == ["four", "old", "one", "three", "two"]
+
+
+def test_many_starts_leave_room_for_the_rest_of_the_window(app, window, answers):
+    app.login()
+    app.runner.wait = 2
+    for n in range(9):
+        app.add(f"p{n}", country="us")
+    page = window()
+    page.get_by_label("Select all").check()
+    page.get_by_role("button", name="Start", exact=True).first.click()
+    page.wait_for_timeout(500)
+    began = time.monotonic()
+    page.evaluate("fetch('/app.css').then((r) => r.text())")
+    assert time.monotonic() - began < 1
+    page.get_by_role("button", name="Running 9").wait_for(timeout=15000)
+
+
+def test_five_hundred_profiles_are_shown_in_pages(app, window):
+    app.login()
+    for n in range(120):
+        app.add(f"p{n:03}", country="us", folder="A" if n % 2 else "B")
+    page = window()
+    assert page.locator("tbody tr").count() == 50
+    page.get_by_role("button", name="Next").click()
+    page.get_by_text("51 to 100 of 120").wait_for()
+    page.get_by_role("button", name="A 60").click()
+    page.get_by_text("1 to 50 of 60").wait_for()
+    page.get_by_label("Select this page").check()
+    page.get_by_role("button", name="Start", exact=True).first.click()
+    page.get_by_text("Select up to 10").wait_for()
+    assert app.runner.calls == []
+
+
+def test_deleting_and_moving_several(app, window):
+    app.login()
+    kept, gone = app.add("kept", country="us"), app.add("gone", country="us")
+    page = window()
+    page.get_by_label("Select kept").check()
+    page.get_by_role("button", name="Move to group").click()
+    page.get_by_label("Group", exact=True).fill("Shops")
+    page.get_by_role("button", name="Move", exact=True).click()
+    page.get_by_text("Moved 1").wait_for()
+    page.get_by_label("Select gone").check()
+    page.get_by_role("button", name="Delete").click()
+    page.get_by_text("This cannot be undone").wait_for()
+    assert len(app.store.list()) == 2
+    page.get_by_role("dialog").get_by_role("button", name="Delete").click()
+    page.get_by_text("Deleted gone").wait_for()
+    assert [p.id for p in app.store.list()] == [kept.id] and gone.id != kept.id
+    assert app.store.get(kept.id).folder == "Shops"
+
+
+# Relative luminance and contrast as WCAG 2 defines them.
+CONTRAST = """() => {
+  const rgb = (c) => { const x = document.createElement('canvas').getContext('2d');
+    x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255;
+    return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+    return .2126 * r + .7152 * g + .0722 * b; };
+  const low = [];
+  for (const e of document.querySelectorAll('body *')) {
+    const text = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+    if (!text || !e.getClientRects().length || e.disabled || e.closest('svg')) continue;
+    let b = e; while (b && rgb(getComputedStyle(b).backgroundColor)[3] < 255) b = b.parentElement;
+    const [x, y] = [getComputedStyle(e).color, getComputedStyle(b || document.body).backgroundColor]
+      .map((c) => lum(rgb(c).slice(0, 3)));
+    const ratio = (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+    if (ratio < 4.5) low.push([e.textContent.trim().slice(0, 30), +ratio.toFixed(2)]);
+  }
+  return low;
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("width", [1280, 900])
+def test_every_screen_is_readable_and_fits(app, window, scheme, width):
+    app.login()
+    bad = app.add("a shop with quite a long name that has to wrap", country="us", tags=["x"])
+    app.runner.states[bad.id] = {"state": "stopped", "reason": "failed", "error": "e" * 90}
+    run = app.add("running", proxy_kind="none")
+    app.runner.states[run.id] = {"state": "running"}
+    app.add("waiting", country="gb")
+    page = window(width=width, color_scheme=scheme)
+
+    def fine(screen):
+        assert page.evaluate(CONTRAST) == [], screen
+        size = page.evaluate("[document.body.scrollWidth, innerWidth]")
+        assert size[0] <= size[1], screen
+
+    fine("list")
+    row(page, "running").get_by_role("button", name="running", exact=True).click()
+    fine("a running profile")
+    page.keyboard.press("Escape")
+    row(page, bad.name).get_by_role("button", name=bad.name, exact=True).click()
+    page.get_by_role("button", name="More").click()
+    fine("a failed profile")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_text("All settings").click()
+    page.get_by_role("button", name="Only create").click()
+    fine("form")
+    page.get_by_role("button", name="Settings", exact=True).click()
+    fine("settings")
+
+
+def test_a_new_profile_whose_ip_is_in_another_country_is_not_ready(app, window, answers):
+    app.login()
+    app.add("a", country="us")
+    answers["a"] = {"ok": True, "country": "pl", "ip": "192.0.2.9"}
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    row(page, "a").get_by_text("The IP is in Poland, not in United States").wait_for()
+    page.get_by_role("button", name="Ready 0").wait_for()
+
+
+def test_a_refused_login_is_over_once_the_right_one_is_saved(app, window, answers):
+    app.login()
+    p = app.add("a", country="us")
+    error = "the proxy answered: HTTP/1.1 407 Auth"
+    app.runner.answers[p.id] = {"state": "failed", "error": error}
+    page = window()
+    row(page, "a").get_by_role("button", name="Start").click()
+    row(page, "a").get_by_role("button", name="Add the login").click()
+    page.get_by_label("Proxy Username").fill("u")
+    page.get_by_label("Proxy Password").fill(SECRET)
+    page.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="All profiles 1").click()
+    row(page, "a").get_by_role("button", name="Start").wait_for()
+
+
+def test_a_start_that_waits_its_turn_can_be_cancelled(app, window):
+    app.login()
+    app.runner.wait = 3
+    for n in range(6):
+        app.add(f"p{n}", country="us")
+    page = window()
+    page.get_by_label("Select all").check()
+    page.get_by_role("button", name="Start", exact=True).first.click()
+    row(page, "p5").get_by_text("Waiting").wait_for()
+    row(page, "p5").get_by_role("button", name="Cancel").click()
+    row(page, "p5").get_by_role("button", name="Start").wait_for()
+    page.get_by_role("button", name="Running 5").wait_for(timeout=15000)
+    assert len(app.runner.calls) == 5
+
+
+def test_an_import_that_ends_later_leaves_the_next_form_alone(app, window, monkeypatch):
+    app.login()
+    app.add("old", country="us")
+    add = app.store.add
+    monkeypatch.setattr(app.store, "add", lambda p: time.sleep(1) or add(p))
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_role("button", name="From a file").click()
+    file = {"name": "p.csv", "mimeType": "text/csv", "buffer": b"name\none\ntwo"}
+    page.locator("#f-file").set_input_files(file)
+    page.get_by_role("button", name="Create 2 profiles").click()
+    page.get_by_role("button", name="Back to profiles").first.click()
+    page.get_by_role("button", name="New profile").click()
+    page.keyboard.type("mine")
+    page.get_by_text("Created 2 of 2").wait_for()
+    assert page.get_by_label("Name", exact=True).input_value() == "mine"
+
+
+def test_the_keyboard_is_not_lost_on_the_way(app, window):
+    app.login()
+    app.add("a", country="us")
+    page = window()
+
+    def focused(what):
+        page.wait_for_function(
+            "(w) => [document.activeElement.innerText, document.activeElement.id].includes(w)",
+            arg=what,
+        )
+
+    row(page, "a").get_by_role("button", name="a", exact=True).press("Enter")
+    page.get_by_role("button", name="More").press("Enter")
+    page.get_by_role("button", name="Delete").press("Enter")
+    focused("Cancel")
+    page.keyboard.press("Enter")
+    focused("More")
+    assert len(app.store.list()) == 1
+    page.get_by_role("button", name="Edit").press("Enter")
+    focused("f-name")
+    page.get_by_role("button", name="Cancel").press("Enter")
+    focused("All profiles")
+
+
+def test_a_new_profile_finds_an_exit_of_the_system_it_asks_for(app, window, monkeypatch):
+    app.login()
+    ask = threading.Event()
+
+    def check(store, secrets, p, session="", fits=False):
+        if session:
+            ask.wait(10)
+        system = "windows" if session else "linux"
+        return {"ok": True, "country": "us", "city": "Dallas", "ip": "192.0.2.7", "os": system}
+
+    monkeypatch.setattr(proxycheck, "check", check)
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.keyboard.type("a")
+    page.get_by_label("Country").select_option("us")
+    page.get_by_label("System at the exit").select_option("windows")
+    page.get_by_role("button", name="Create and open").click()
+    row(page, "a").get_by_text("Looking for a Windows IP").wait_for()
+    row(page, "a").get_by_role("button", name="Cancel").wait_for()
+    ask.set()
+    row(page, "a").get_by_text("Running").wait_for()
+
+
+def test_an_account_whose_exit_runs_another_system_waits_for_the_person(app, window, answers):
+    app.login()
+    p = app.add("a", country="us", pinned_country="us", last_used=1, exit_os="windows")
+    answers["a"] = {"ok": True, "country": "us", "ip": "192.0.2.7", "os": "linux"}
+    page = window()
+    row(page, "a").get_by_role("button", name="Start").click()
+    row(page, "a").get_by_text("The exit runs Android or Linux, not Windows").wait_for()
+    assert app.runner.calls == []
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.get_by_label("Selected profile").get_by_role("button", name="Allow any system").click()
+    page.get_by_role("dialog").get_by_role("button", name="Allow any system").click()
+    row(page, "a").get_by_role("button", name="Start").wait_for()
+    assert app.store.get(p.id).exit_os == "" and app.store.get(p.id).pinned_country == "us"
+
+
+def test_an_unread_system_is_not_ready(app, window, answers):
+    app.login()
+    app.add("a", country="us", exit_os="windows")
+    answers["a"] = {"ok": True, "country": "us", "ip": "192.0.2.7", "os": None}
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    row(page, "a").get_by_text("system could not be read").wait_for()
+    page.get_by_role("button", name="Ready 0").wait_for()
+
+
+def test_an_exit_that_moved_at_a_start_is_not_ready_by_an_older_check(app, window, answers):
+    app.login()
+    p = app.add("a", country="us", pinned_country="us", last_used=1)
+    app.runner.answers[p.id] = {"state": "moved", "country": "pl", "error": "moved"}
+    page = window()
+    page.get_by_role("button", name="Check 1").click()
+    page.get_by_role("button", name="Ready 1").wait_for()
+    row(page, "a").get_by_role("button", name="Start").click()
+    row(page, "a").get_by_text("Location moved from United States to Poland").wait_for()
+    page.get_by_role("button", name="Ready 0").wait_for()
+
+
+def test_many_searches_leave_the_window_working(app, window, monkeypatch):
+    app.login()
+    end = threading.Event()
+
+    def check(store, secrets, p, other="", fits=False):
+        if other:
+            end.wait(20)
+        return {"ok": not other, "country": "us", "ip": "192.0.2.7", "os": "linux", "error": ""}
+
+    monkeypatch.setattr(proxycheck, "check", check)
+    for n in range(6):
+        app.add(f"p{n}", country="us", exit_os="windows")
+    page = window()
+    page.get_by_label("Select all").check()
+    page.get_by_role("button", name="Start", exact=True).first.click()
+    row(page, "p0").get_by_text("Looking for a Windows IP").wait_for()
+    row(page, "p5").get_by_text("Waiting").wait_for()
+    row(page, "p0").get_by_role("button", name="Cancel").click()
+    row(page, "p4").get_by_text("Looking for a Windows IP").wait_for()
+    row(page, "p5").get_by_text("Waiting").wait_for()
+    end.set()
+    page.get_by_role("button", name="Need you 6").wait_for()

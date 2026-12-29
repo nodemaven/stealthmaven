@@ -23,6 +23,8 @@ from .store import Profile, Store
 #: Exit codes the runner turns into messages.
 EXIT_MOVED = 3
 EXIT_FAILED = 4
+#: How long a start waits for the profile's last browser to be gone.
+CLOSING = 20.0
 
 
 def at_a_screen() -> bool:
@@ -77,23 +79,33 @@ def launch_options(
 
 
 def moved(profile: Profile, country: str | None) -> bool:
-    """Whether the exit left the country the profile was pinned to."""
-    return bool(profile.pinned_country and country and country.lower() != profile.pinned_country)
+    """Whether the exit is in another country than the profile's own."""
+    expected = profile.expected_country
+    return bool(expected and country and country.lower() != expected)
 
 
 def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
     """`launch`, asked again when the exit did not answer: a residential exit can be away
     for a moment. The session stays the same, so the profile keeps its exit. A refusal that
-    will not pass by itself (407 wrong login, 402 no traffic) is not repeated."""
+    will not pass by itself (407 wrong login, 402 no traffic) is not repeated.
+
+    A browser stopped a moment ago may still be closing on a busy computer, and holds the
+    profile until it is gone."""
     from stealthmaven.geo import LookupFailed
 
-    for attempt in range(1, attempts + 1):
+    attempt = 1
+    closing = time.monotonic() + CLOSING
+    while True:
         try:
             return launch(**options)
         except LookupFailed as exc:
             if attempt == attempts or any(code in str(exc) for code in (" 407", " 402")):
                 raise
-            time.sleep(pause)
+            attempt += 1
+        except Exception as exc:  # noqa: BLE001 - the driver has no type for it
+            if "ProcessSingleton" not in str(exc) or time.monotonic() > closing:
+                raise
+        time.sleep(pause)
 
 
 def downloads_folder() -> Path:
@@ -176,9 +188,10 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         country = found.country.lower()
         if moved(profile, country):
             raise Moved(
-                f"the exit is in {country}, the profile is pinned to "
-                f"{profile.pinned_country}. New exit asks the proxy for another one; Re-pin "
-                "accepts this one"
+                f"the exit is in {country}, the profile has to exit in "
+                f"{profile.expected_country}. Ask the proxy for a new IP, or "
+                "keep this country",
+                country,
             )
 
     # The first start on a machine downloads the browser, which may take many minutes.
@@ -191,7 +204,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
     try:
         browser = _launch(launch, options)
     except Moved as exc:
-        _write(status, {"state": "moved", "error": str(exc)})
+        _write(status, {"state": "moved", "error": exc.args[0], "country": exc.args[1]})
         return EXIT_MOVED
     except Exception as exc:  # noqa: BLE001 - the message goes back to the window
         _write(status, {"state": "failed", "error": str(exc)[:500]})
@@ -203,7 +216,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         exit_ = ident.exit
         country = exit_.country.lower() if exit_ else None
         profile = store.get(profile_id)  # it may have been edited while the browser started
-        if country and not profile.pinned_country:
+        if country and not (profile.pinned_country and profile.pinned_timezone):
             profile.pinned_country = country
             profile.pinned_timezone = ident.timezone or ""
             profile.pinned_locale = ident.locale
@@ -225,6 +238,8 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
                 "timezone": ident.timezone,
                 "locale": ident.locale,
                 "exit_country": country,
+                "exit_city": exit_.city if exit_ else None,
+                "ip": exit_.ip if exit_ else None,
                 "started": time.time(),
                 "cookies_imported": imported,
                 **({"error": cookie_error} if cookie_error else {}),
