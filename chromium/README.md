@@ -25,6 +25,7 @@ process in read-only shared memory, so pages, frames and all kinds of workers ag
 | `003-cores-and-memory` | `hardwareConcurrency`, `deviceMemory` and the `Device-Memory` hint |
 | `004-gpu-name` | The GPU in `UNMASKED_RENDERER_WEBGL` |
 | `005-fonts` | Pages see only the fonts Windows comes with, not the ones added since |
+| `006-voices` | Speech voices: only Windows' own, in the browser's language or American English |
 
 `python check_patches.py RECIPE` tells in seconds whether they still apply. RECIPE is a
 checkout of [ungoogled-chromium-windows](https://github.com/ungoogled-software/ungoogled-chromium-windows)

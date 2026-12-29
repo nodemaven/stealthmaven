@@ -1,0 +1,55 @@
+Show pages only Windows' own voices in the browser's language when there is a
+persona.
+
+--- a/content/browser/speech/tts_controller_impl.cc
++++ b/content/browser/speech/tts_controller_impl.cc
+@@ -20,6 +20,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/observer_list.h"
++#include "base/persona.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/values.h"
+@@ -118,6 +119,27 @@ LocaleMatchLevel GetLocaleMatchLevel(
+   return LocaleMatchLevel::kExact;
+ }
+ 
++// Whether a page may see this voice of the computer's own. With a persona it
++// has to come with Windows and speak the browser's language or American
++// English: any other names the language of the computer, or a program on it.
++bool PersonaShowsVoice(const VoiceData& voice) {
++  if (!base::GetPersona().active) {
++    return true;
++  }
++  if (!voice.name.starts_with("Microsoft ")) {
++    return false;
++  }
++  const std::optional<base::i18n::LanguageTag> voice_locale =
++      base::i18n::GetLanguageTagFromString(voice.lang);
++  return GetLocaleMatchLevel(
++             voice_locale,
++             GetContentClient()->browser()->GetApplicationLocale()) !=
++             LocaleMatchLevel::kNone ||
++         GetLocaleMatchLevel(voice_locale,
++                             base::i18n::GetLanguageTagFromString("en-US")) ==
++             LocaleMatchLevel::kExact;
++}
++
+ }  // namespace
+ 
+ //
+@@ -449,8 +471,12 @@ void TtsControllerImpl::GetVoices(BrowserContext* browser_context,
+   // Ensure we have all built-in voices loaded. This is a no-op if already
+   // loaded.
+   tts_platform->LoadBuiltInTtsEngine(browser_context);
+-  if (TtsPlatformReady())
++  if (TtsPlatformReady()) {
+     tts_platform->GetVoices(out_voices);
++    std::erase_if(*out_voices, [](const VoiceData& voice) {
++      return !PersonaShowsVoice(voice);
++    });
++  }
+ 
+   if (browser_context && engine_delegate_ &&
+       engine_delegate_->IsBuiltInTtsEngineInitialized(browser_context)) {
