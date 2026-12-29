@@ -555,7 +555,7 @@ def test_an_account_a_site_saw_counts_after_its_profile_went_to_another_site(
     store.update(one)
     assert store.shared({second.id: IP})[second.id]["name"] == "one"
     clock[0] += 31 * DAY
-    opened(store, one)  # not on that site any more
+    assert opened(store, one) is None  # not on that site any more
     assert not store.shared({second.id: IP})
 
 
