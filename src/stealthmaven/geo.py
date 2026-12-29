@@ -55,7 +55,7 @@ def default_services():
     return ((url, parse_ipinfo),)
 
 
-def _connection(url: str, proxy_url: str | None, timeout: float):
+def _connection(url: str, proxy_url: str | None, timeout: float, tls=None):
     """A connection to `url`'s host, through `proxy_url` when given.
 
     Built by hand rather than through urllib's proxy handling, which consults
@@ -65,19 +65,22 @@ def _connection(url: str, proxy_url: str | None, timeout: float):
     secure = target.scheme == "https"
     port = target.port or (443 if secure else 80)
     if proxy_url is None:
-        cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
-        return cls(target.hostname, port, timeout=timeout), target
+        if secure:
+            conn = http.client.HTTPSConnection(target.hostname, port, timeout=timeout, context=tls)
+        else:
+            conn = http.client.HTTPConnection(target.hostname, port, timeout=timeout)
+        return conn, target
     proxy = urlsplit(proxy_url)
     if secure:
-        conn = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=timeout)
+        conn = http.client.HTTPSConnection(proxy.hostname, proxy.port, timeout=timeout, context=tls)
         conn.set_tunnel(target.hostname, port)
     else:
         conn = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=timeout)
     return conn, target
 
 
-def _fetch(url: str, proxy_url: str | None, timeout: float) -> dict:
-    conn, target = _connection(url, proxy_url, timeout)
+def _fetch(url: str, proxy_url: str | None, timeout: float, tls=None) -> dict:
+    conn, target = _connection(url, proxy_url, timeout, tls)
     secure = target.scheme == "https"
     path = (target.path or "/") + (f"?{target.query}" if target.query else "")
     # A plain-HTTP request through a proxy names the whole URL.

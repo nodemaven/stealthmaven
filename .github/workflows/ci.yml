@@ -73,6 +73,7 @@ jobs:
           assert "stealthmaven/assets/persona.json" in names
           assert "stealthmaven/assets/persona.LICENSES.txt" in names
           assert "stealthmaven_desktop/ui/index.html" in names
+          assert "stealthmaven_desktop/first-packet.crt" in names
           print(len(names), "files in", wheel)
           EOF
 

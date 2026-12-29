@@ -67,7 +67,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 stealthmaven = ["assets/*.svg", "assets/voices/*", "assets/persona.*"]
-stealthmaven_desktop = ["ui/*"]
+stealthmaven_desktop = ["ui/*", "first-packet.crt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

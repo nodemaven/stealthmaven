@@ -3,17 +3,26 @@
 The first packet of a TCP connection shows the system that sent it. Through a proxy
 that is the exit device, whatever the browser says, so it cannot be set, only chosen:
 other sessions are tried until one exits through the system asked for. Only the far end
-of a connection sees the packet, so a public service that repeats it is asked.
+of a connection sees the packet, so a service that repeats it is asked: NodeMaven's own,
+whose code is in `service/`, and a public one when that does not answer.
 """
 
 from __future__ import annotations
 
+import ssl
 import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import cache
+from pathlib import Path
 
-CHECK_URL = "https://tls.peet.ws/api/all"
+#: Port 80 with TLS: some exits refuse the ports other than 80 and 443.
+OWN_URL = "https://exit-os.nodemaven.com:80/"
+PUBLIC_URL = "https://tls.peet.ws/api/all"
+#: How long the own service is left alone once the public one answered in its place.
+REST = 600.0
+_resting = {"until": 0.0}
 READ_TIMEOUT = 10.0
 MAX_TRIES = 80
 SEARCH_SECONDS = 60.0
@@ -48,13 +57,35 @@ def guess(ttl: int, options: list[str]) -> str:
 def read(proxy_url: str) -> tuple[str, str] | None:
     """The system and address of the exit behind an unauthenticated HTTP proxy, or None
     when they could not be read."""
+    try_own = time.monotonic() >= _resting["until"]
+    if try_own and (found := _ask(OWN_URL, proxy_url)):
+        return found
+    found = _ask(PUBLIC_URL, proxy_url)
+    if found and try_own:
+        _resting["until"] = time.monotonic() + REST
+    return found
+
+
+def _ask(url: str, proxy_url: str) -> tuple[str, str] | None:
     from stealthmaven import geo
 
+    own = url == OWN_URL
     try:
-        packet = geo._fetch(CHECK_URL, proxy_url, READ_TIMEOUT)["tcpip"]["tcp_syn"]
-        return guess(int(packet["ttl"]), list(packet["options"])), str(packet["src_ip"])
+        answer = geo._fetch(url, proxy_url, READ_TIMEOUT, _own_tls() if own else None)
+        packet = answer if own else answer["tcpip"]["tcp_syn"]
+        address = packet["ip" if own else "src_ip"]
+        return guess(int(packet["ttl"]), list(packet["options"])), str(address)
     except Exception:  # noqa: BLE001 - the service is down, or answers in another form
         return None
+
+
+@cache
+def _own_tls() -> ssl.SSLContext:
+    """Trusts the own service's certificate and no other, so its name does not matter."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.check_hostname = False
+    tls.load_verify_locations(Path(__file__).with_name("first-packet.crt"))
+    return tls
 
 
 class NotFound(RuntimeError):
