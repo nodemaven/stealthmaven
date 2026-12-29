@@ -111,7 +111,7 @@ call("POST", f"profiles/{profile['id']}/stop")
 | `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, and `search` while an exit is being looked for |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
-| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed` or `moved`), `starting`, `installing` (the first start downloads the browser), `running` |
+| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running` |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |

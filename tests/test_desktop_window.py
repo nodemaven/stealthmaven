@@ -6,7 +6,7 @@ import time
 import pytest
 
 from stealthmaven_desktop import proxycheck
-from stealthmaven_desktop.api import Agent, ApiServer
+from stealthmaven_desktop.api import Agent, ApiError, ApiServer
 from stealthmaven_desktop.keystore import (
     NODEMAVEN_LOGIN,
     NODEMAVEN_PASSWORD,
@@ -43,6 +43,9 @@ class Runner:
     def stop(self, pid):
         self.calls.append(("stop", pid))
         self.states.pop(pid, None)
+
+    def fail(self, pid, reason, error):
+        self.states[pid] = {"state": "stopped", "reason": reason, "error": error}
 
     def forget(self, pid):
         if self.status(pid)["state"] == "stopped":
@@ -587,3 +590,24 @@ def test_many_searches_leave_the_window_working(app, window, monkeypatch):
     row(page, "p5").get_by_text("Waiting").wait_for()
     end.set()
     page.get_by_role("button", name="Need you 6").wait_for()
+
+
+def test_cookies_refused_and_a_profile_left_behind_are_both_told(app, window, monkeypatch):
+    app.login()
+    monkeypatch.setattr(Agent, "delete", lambda *a: (_ for _ in ()).throw(ApiError(409, "busy")))
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_label("Name").fill("shop")
+    page.get_by_text("All settings").click()
+    page.locator("textarea[id*=cookies]").fill("not cookies")
+    page.get_by_role("button", name="Only create").click()
+    page.get_by_text("shop was created without them").wait_for()
+
+
+def test_a_question_has_a_name(app, window):
+    app.login()
+    app.add("a", country="us", pinned_country="us", last_used=1)
+    page = window()
+    page.get_by_label("Select all").check()
+    page.get_by_role("button", name="Delete").first.click()
+    page.get_by_role("dialog", name="Delete a?").wait_for()

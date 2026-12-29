@@ -63,6 +63,10 @@ class ApiError(Exception):
         self.status = status
 
 
+class NoFit(ApiError):
+    """The profile has no exit through the system it asks for."""
+
+
 class Agent:
     """What the API serves: the store, the runner and the keyring."""
 
@@ -182,7 +186,14 @@ class Agent:
     def start(self, profile_id: str, body: dict) -> dict:
         profile = self._profile(profile_id)
         if profile.wanted_os and self.runner.status(profile_id)["state"] == "stopped":
-            self._fit_system(profile_id)
+            exit_ = self._exits.get(profile_id)
+            try:
+                self._fit_system(profile_id)
+            except NoFit as exc:
+                if exit_ == self._exits.get(profile_id):
+                    proxy = re.search(r"\b(407|402)\b", str(exc))
+                    self.runner.fail(profile_id, "failed" if proxy else "system", str(exc))
+                raise
         try:
             state = self.runner.start(profile_id, cdp=body.get("cdp") is True)
         except RuntimeError as exc:
@@ -215,6 +226,14 @@ class Agent:
         country = (body or {}).get("country", "")
         if not (isinstance(country, str) and re.fullmatch(r"([a-z]{2})?", country)):
             raise ApiError(400, "country: two lowercase letters, such as us")
+        self._profile(profile_id)
+        with self._search_lock:  # a search asks for what held before this
+            if search := self._searches.get(profile_id):
+                search["changed"] = True
+                search["cancel"].set()
+        return self._pin(profile_id, country)
+
+    def _pin(self, profile_id: str, country: str = "") -> dict:
         profile = self._profile(profile_id)
         self._unpin(profile)
         profile.pinned_country = country
@@ -246,7 +265,7 @@ class Agent:
                 return self._find_exit(self._profile(profile_id), search)
         self.store.new_session(profile_id, new_session_id())
         self._another_exit(profile_id)
-        return self.repin(profile_id)
+        return self._pin(profile_id)
 
     @contextmanager
     def _searching(self, profile_id: str) -> Iterator[dict]:
@@ -282,11 +301,11 @@ class Agent:
             self._still_wanted(search)
             system = result.get("os")
             unsteady = result.get("steady") is False  # an address for every connection
-            wrong = system and (system != profile.wanted_os or "warning" in result)
+            wrong = "warning" in result or (system and system != profile.wanted_os)
             if not profile.last_used and (wrong or unsteady):
                 self._find_exit(profile, search)
             elif system and system != profile.wanted_os:
-                raise ApiError(
+                raise NoFit(
                     409,
                     f"the exit runs {exitos.name(system)}, the profile asks for "
                     f"{exitos.name(profile.wanted_os)}. Ask the proxy for a new IP, or "
@@ -313,14 +332,15 @@ class Agent:
             )
         except RuntimeError as exc:
             self._still_wanted(search)
-            raise ApiError(502, str(exc)) from exc
-        self._still_wanted(search)
-        if self.runner.status(profile.id)["state"] != "stopped":
-            raise ApiError(409, "the profile was started meanwhile; its exit stays")
-        self.store.new_session(profile.id, session)
-        self._another_exit(profile.id)
-        self._checks[profile.id] = {**found, "at": time.time()}
-        return self.repin(profile.id)
+            raise NoFit(502, str(exc)) from exc
+        with self._search_lock:
+            self._still_wanted(search)
+            if self.runner.status(profile.id)["state"] != "stopped":
+                raise ApiError(409, "the profile was started meanwhile; its exit stays")
+            self.store.new_session(profile.id, session)
+            self._another_exit(profile.id)
+            self._checks[profile.id] = {**found, "at": time.time()}
+            return self._pin(profile.id)
 
     def cookies(self, profile_id: str, body: dict) -> dict:
         """Queue cookies from a file's text; the profile's next start puts them in."""
@@ -348,7 +368,9 @@ class Agent:
             settled = result["ok"] and "warning" not in result
             state = self.runner.status(profile_id)
             refused = re.search(r"\b(407|402)\b", state.get("error", ""))
-            if settled and (state.get("reason") == "moved" or refused):
+            reason = state.get("reason")
+            fits = reason == "system" and result.get("os") == profile.wanted_os
+            if settled and (reason == "moved" or fits or refused):
                 self.runner.forget(profile_id)
         return result
 

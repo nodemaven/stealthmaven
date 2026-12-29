@@ -207,6 +207,7 @@ def test_a_check_that_finds_the_profiles_country_settles_a_moved_exit(api, monke
     call(server, "POST", f"/api/v1/profiles/{pid}/check")
     assert not hasattr(runner, "forgotten")
     del answer["warning"]
+    answer["country"] = "us"
     call(server, "POST", f"/api/v1/profiles/{pid}/check")
     assert runner.forgotten == pid
 

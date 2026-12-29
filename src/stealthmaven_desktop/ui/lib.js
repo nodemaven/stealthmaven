@@ -190,6 +190,9 @@ export function problem(p, loginSaved) {
       fix: "ip",
     };
   }
+  if (s.reason === "system" && wantedOs(p)) {
+    return { at: 2, text: `No ${systemName(wantedOs(p))} IP yet`, why: s.error, fix: "ip" };
+  }
   if (s.reason === "failed") {
     if (/\b(407|402)\b/.test(s.error)) return proxyProblem(p, s.error);
     return { at: null, text: "Did not start", why: s.error, fix: "retry" };

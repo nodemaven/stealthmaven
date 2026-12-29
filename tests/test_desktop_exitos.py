@@ -176,7 +176,9 @@ def test_a_search_can_be_cancelled_and_is_not_started_twice(agent, monkeypatch):
 
     thread = threading.Thread(target=start)
     thread.start()
+    deadline = time.monotonic() + 10
     while not (agent.get(p.id)["search"] or {}).get("tried"):
+        assert time.monotonic() < deadline, said
         time.sleep(0.02)
     with pytest.raises(ApiError, match="already looking"):
         agent.new_exit(p.id)
@@ -322,3 +324,47 @@ def test_a_service_that_is_down_does_not_blame_the_proxy(tmp_path, monkeypatch):
     p = Profile(name="a", country="us", exit_os="windows")
     found = proxycheck.check(Store(tmp_path), None, p)
     assert found["ok"] and found["os"] is None
+
+
+def test_a_country_chosen_during_a_search_is_kept(agent, monkeypatch):
+    p, _, session = play(agent, monkeypatch, {"os": "linux"}, [FITS])
+    before, own = session(), proxycheck.check
+
+    def check(*a, **kw):
+        if len(a) > 3:
+            agent.repin(p.id, {"country": "pl"})
+        return own(*a, **kw)
+
+    monkeypatch.setattr(proxycheck, "check", check)
+    with pytest.raises(ApiError, match="changed meanwhile"):
+        agent.new_exit(p.id)
+    assert session() == before and agent.store.get(p.id).pinned_country == "pl"
+
+
+def test_a_new_profile_leaves_a_wrong_country_whose_system_is_unread(agent, monkeypatch):
+    elsewhere = {"os": None, "country": "pl", "warning": "the profile has to exit in us"}
+    p, exits, session = play(agent, monkeypatch, elsewhere, [FITS])
+    before = session()
+    agent.start(p.id, {})
+    assert exits.asked and session() != before and agent.started == [p.id]
+
+
+def test_a_refused_start_says_why_until_an_exit_fits(agent, monkeypatch):
+    p, exits, _ = play(agent, monkeypatch, {"os": "linux"}, last_used=1.0)
+    with pytest.raises(ApiError, match="Android or Linux"):
+        agent.start(p.id, {})
+    status = agent.status(p.id)
+    assert status["reason"] == "system" and "Android or Linux" in status["error"]
+    agent.check(p.id)
+    assert agent.status(p.id)["reason"] == "system"
+    exits.own["os"] = "windows"
+    agent.check(p.id)
+    assert agent.status(p.id) == {"state": "stopped"}
+
+
+def test_a_search_a_wrong_login_ended_is_the_proxys_failure(agent, monkeypatch):
+    refused = {"ok": False, "os": None, "error": "the proxy answered: HTTP/1.1 407"}
+    p, _, _ = play(agent, monkeypatch, {"os": "linux"}, [refused])
+    with pytest.raises(ApiError, match="407"):
+        agent.start(p.id, {})
+    assert agent.status(p.id)["reason"] == "failed"

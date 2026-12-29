@@ -476,7 +476,7 @@ function ask(question, body, yes, does, careful) {
   };
   const send = () => { box.close(); does(); };
   box.replaceChildren(el("form", { onsubmit: (e) => { e.preventDefault(); send(); } },
-    el("h2", {}, question), body,
+    el("h2", { id: "question" }, question), body,
     el("div", { class: "buttons" }, el("button", { class: "main" }, yes), button("Cancel", () => box.close(), { autofocus: careful }))));
   box.showModal();
 }
@@ -672,8 +672,12 @@ async function save(openIt) {
         try {
           await api("POST", `profiles/${made.id}/cookies`, { text: cookies });
         } catch (e) {
-          await api("DELETE", `profiles/${made.id}`); // made a moment ago, holds nothing
           advanced = true;
+          try {
+            await api("DELETE", `profiles/${made.id}`); // made a moment ago, holds nothing
+          } catch {
+            e.message += `. ${name} was created without them: delete it, or add the cookies there`;
+          }
           throw Object.assign(e, { field: "cookies" });
         }
       }

@@ -25,6 +25,9 @@ EXIT_MOVED = 3
 EXIT_FAILED = 4
 #: How long a start waits for the profile's last browser to be gone.
 CLOSING = 20.0
+#: How a start ends when another Chromium has the profile. It says so in the language of the
+#: system, so its exit code counts: 21 is a profile in use, 0 a start handed to that browser.
+IN_USE = ("ProcessSingleton", "exitCode=21,", "exitCode=0,")
 
 
 def at_a_screen() -> bool:
@@ -93,9 +96,9 @@ def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
     profile until it is gone."""
     from stealthmaven.geo import LookupFailed
 
-    attempt = 1
-    closing = time.monotonic() + CLOSING
+    attempt, closing = 1, None
     while True:
+        wait = pause
         try:
             return launch(**options)
         except LookupFailed as exc:
@@ -103,9 +106,15 @@ def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
                 raise
             attempt += 1
         except Exception as exc:  # noqa: BLE001 - the driver has no type for it
-            if "ProcessSingleton" not in str(exc) or time.monotonic() > closing:
+            if not any(words in str(exc) for words in IN_USE):
                 raise
-        time.sleep(pause)
+            if closing is None:
+                closing = time.monotonic() + CLOSING
+                print("the profile's last browser is still open, waiting", file=sys.stderr)
+            wait = min(pause, closing - time.monotonic())
+            if wait <= 0:
+                raise
+        time.sleep(wait)
 
 
 def downloads_folder() -> Path:

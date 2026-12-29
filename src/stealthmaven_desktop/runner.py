@@ -72,6 +72,8 @@ class Runner:
         self._procs: dict[str, subprocess.Popen] = {}
         #: Why the last start of a profile ended without a browser, until the next one.
         self._failures: dict[str, dict] = {}
+        #: The start each profile is in, until something makes its failure say nothing.
+        self._starts: dict[str, object] = {}
         #: Held while a lock file is judged, taken or cleared: requests come in threads.
         self._locks = threading.RLock()
 
@@ -144,16 +146,29 @@ class Runner:
         """Start the profile and wait until its browser is up. Refused if it runs. `cdp`
         opens its DevTools port, which has no password: only when a script asked for it."""
         self._reserve(profile_id)
-        self._failures.pop(profile_id, None)
+        this = object()
+        with self._locks:
+            self._failures.pop(profile_id, None)
+            self._starts[profile_id] = this
         state = self._start(profile_id, timeout, cdp)
         if state["state"] != "running" and state.get("error") != CANCELLED:
             why = {k: state[k] for k in ("error", "country") if k in state}
-            self._failures[profile_id] = {**why, "reason": state["state"]}
+            with self._locks:
+                if self._starts.get(profile_id) is this:
+                    self._failures[profile_id] = {**why, "reason": state["state"]}
         return state
 
+    def fail(self, profile_id: str, reason: str, error: str) -> None:
+        """Keep why a start was refused before it came to a browser."""
+        with self._locks:
+            self._failures[profile_id] = {"reason": reason, "error": error}
+
     def forget(self, profile_id: str) -> None:
-        """Drop the reason of the last failed start: it no longer holds."""
-        self._failures.pop(profile_id, None)
+        """Drop the reason of the last failed start, and of one under way: it no longer
+        holds."""
+        with self._locks:
+            self._failures.pop(profile_id, None)
+            self._starts.pop(profile_id, None)
 
     def _start(self, profile_id: str, timeout: float, cdp: bool) -> dict:
         lock, status, _ = self._paths(profile_id)
