@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import exitos
+from . import exitos, history
 
 ENGINES = ("patchright", "chrome", "camoufox")
 PROXY_KINDS = ("nodemaven", "custom", "none")
@@ -46,6 +46,9 @@ class Profile:
     folder: str = ""
     tags: list[str] = field(default_factory=list)
     notes: str = ""
+    #: The host of the account's site: opened at start, and one site's profiles must not
+    #: share an IP.
+    site: str = ""
     engine: str = "patchright"
     proxy_kind: str = "nodemaven"
     #: NodeMaven: two-letter country.
@@ -62,12 +65,15 @@ class Profile:
     pinned_country: str = ""
     pinned_timezone: str = ""
     pinned_locale: str = ""
+    #: What the person let this profile share: "<the other's id> <IP, as history.net_of>".
+    shares: list[str] = field(default_factory=list)
     created: float = field(default_factory=time.time)
     last_used: float = 0.0
 
     def check(self) -> None:
         if not _NAME.match(self.name):
             raise ValueError("name: 1-100 characters, no leading or trailing spaces")
+        self.site = history.site_of(self.site)
         if self.engine not in ENGINES:
             raise ValueError(f"engine: one of {', '.join(ENGINES)}")
         if self.proxy_kind not in PROXY_KINDS:
@@ -166,6 +172,8 @@ _SCHEMA = [
         data TEXT NOT NULL
     )
     """,
+    # 2-4: what happened to them
+    *history.SCHEMA,
 ]
 _COLUMNS = {f.name for f in fields(Profile)}
 
@@ -190,6 +198,7 @@ class Store:
 
     def _migrate(self) -> None:
         with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")  # a step and its number go in together
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             for number, statement in enumerate(_SCHEMA[version:], start=version + 1):
                 conn.execute(statement)
@@ -253,6 +262,48 @@ class Store:
             self._edit_record(profile.id, engine=profile.family)
         return profile
 
+    def note(self, profile_id: str, kind: str, ip: str | None = None, **data) -> int:
+        """Write into the profile's history. Returns the event's number."""
+        with self._db() as conn:
+            return history.add(conn, profile_id, kind, ip, **data)
+
+    def open_from(self, profile_id: str, ip: str, **data) -> tuple[int, dict | None]:
+        """Note that the profile opens from `ip`, unless a profile of its site did before:
+        that one is returned instead. One step, so of two starts at once one is told."""
+        profiles = self.list()
+        site = next((p.site for p in profiles if p.id == profile_id), "")
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            other = history.shared(conn, profiles, {profile_id: ip}).get(profile_id)
+            if other and not other["kept"]:
+                said = {"other": other["name"], "other_id": other["id"]}
+                return history.add(conn, profile_id, "shared", ip, **said), other
+            return history.add(conn, profile_id, "opened", ip, site, **data), None
+
+    def mark(self, event: int, **data) -> bool:
+        """Add to what an event says. False when it is gone."""
+        with self._db() as conn:
+            return history.mark(conn, event, **data)
+
+    def drop_unopened(self, profile_id: str) -> None:
+        """Forget starts that ended without a browser: no site saw them."""
+        with self._db() as conn:
+            history.drop_unopened(conn, profile_id)
+
+    def history(self, profile_id: str) -> list[dict]:
+        with self._db() as conn:
+            return history.of(conn, profile_id)
+
+    def last_events(self) -> dict[str, float]:
+        with self._db() as conn:
+            return history.last_written(conn)
+
+    def shared(self, ips: dict[str, str], profiles: list[Profile] | None = None) -> dict:
+        """Which of these profiles, each on its IP, another one of its site was before."""
+        profiles = profiles or self.list()
+        with self._db() as conn:
+            return history.shared(conn, profiles, ips)
+
     def new_session(self, profile_id: str, session_id: str) -> None:
         """Give the profile another sticky proxy session, and so another exit."""
         self._edit_record(profile_id, session_id=session_id)
@@ -303,6 +354,7 @@ class Store:
                 ) from None
         with self._db() as conn:
             conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
+            history.delete(conn, profile_id)
 
     @staticmethod
     def _patiently(action, attempts: int = 5) -> None:

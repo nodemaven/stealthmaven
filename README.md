@@ -54,6 +54,13 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   profile remembers the country of its first exit, and its browser does not open in another
   one. Until then a NodeMaven profile has to exit in the country you chose. The country
   only: the address and the city can change. A SOCKS5 exit is not checked.
+- **One IP, one account**: give a profile its site, and it does not open from an IP that
+  another profile of that site was on in the last 30 days, because the site could connect
+  the two. Ask the proxy for a new IP, or let the two share it. Hosts of one domain, such
+  as ads.shop.example and shop.example, are one site. The site also opens at start, when no
+  tabs came back. A SOCKS5 exit is not known, so it cannot be compared.
+- **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
+  this computer and goes with the profile when you delete it.
 - **System at the exit**: a site can tell from the first network packet whether the device
   behind an IP runs Windows or Android/Linux, whatever the browser says. A profile can ask
   for one of the two: a new profile looks for such an exit at its first start, for up to a
@@ -62,7 +69,7 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   that service does not answer, the profile opens. How common a system is depends on the
   country.
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
-  anything is created, with a `name` column and any of `folder`, `tags`, `country`,
+  anything is created, with a `name` column and any of `site`, `folder`, `tags`, `country`,
   `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
   `timezone`, `locale`, `notes`.
 - **Secrets**: proxy passwords go to the system keyring, never to the app's files.
@@ -108,13 +115,15 @@ call("POST", f"profiles/{profile['id']}/stop")
 
 | Call | What it does |
 |---|---|
-| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, and `search` while an exit is being looked for |
+| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, and `search` while an exit is being looked for |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
-| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running` |
+| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running` |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
+| `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first |
+| `POST /api/v1/profiles/<id>/keep-ip` | let the profile share an IP with another one of its site: `{"ip": "192.0.2.7", "with": "<the other's id>"}` |
 | `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit. With `exit_os` set in the profile, look for one through that system for up to a minute; 502 when none is found |
 
 Connect with patchright: stock Playwright and Puppeteer drive the browser too, but

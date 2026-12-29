@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import cookies as cookie_files
-from . import exitos, proxycheck
+from . import exitos, history, proxycheck
 from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets, nodemaven_login
 from .runner import Runner
 from .store import Profile, Store, private_write, split_password
@@ -41,6 +41,7 @@ _EDITABLE = {f.name for f in fields(Profile)} - {
     "pinned_country",
     "pinned_timezone",
     "pinned_locale",
+    "shares",
 }
 _FILES = {
     "index.html": "text/html; charset=utf-8",
@@ -49,7 +50,7 @@ _FILES = {
     "app.css": "text/css; charset=utf-8",
 }
 _ROUTE = re.compile(
-    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|cookies|check))?$"
+    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|keep-ip|cookies|check|history))?$"
 )
 
 
@@ -90,6 +91,30 @@ class Agent:
             search["cancel"].set()
 
     def _view(self, profile: Profile) -> dict:
+        return self._views([profile])[0]
+
+    def _views(self, profiles: list[Profile]) -> list[dict]:
+        views = [self._one(p) for p in profiles]
+        ips = {v["id"]: ip for v in views if (ip := self._present_ip(v))}
+        shared = self.store.shared(ips) if ips else {}
+        events = self.store.last_events()
+        for view in views:
+            view["shared"] = shared.get(view["id"])
+            view["last_event"] = events.get(view["id"], 0)
+        return views
+
+    @staticmethod
+    def _present_ip(view: dict) -> str | None:
+        """The IP the profile is on, or would be at a start, as far as it is known."""
+        status, check = view["status"], view["check"] or {}
+        if status["state"] == "running" and check.get("ip"):
+            newer = check["at"] > status.get("started", 0)
+            return check["ip"] if newer else status.get("ip")
+        if status["state"] == "running" or status.get("reason") == "shared":
+            return status.get("ip")
+        return check.get("ip")
+
+    def _one(self, profile: Profile) -> dict:
         data = asdict(profile)
         data["status"] = self.runner.status(profile.id)
         data["check"] = self._checks.get(profile.id)
@@ -100,7 +125,7 @@ class Agent:
 
     def list(self, query: dict) -> dict:
         found = self.store.list(folder=query.get("folder"), tag=query.get("tag"))
-        return {"profiles": [self._view(p) for p in found]}
+        return {"profiles": self._views(found)}
 
     def _apply(self, profile: Profile, body: dict) -> str:
         unknown = set(body) - _EDITABLE
@@ -152,6 +177,7 @@ class Agent:
         before = profile.proxy_url
         source = (profile.proxy_kind, profile.country, profile.proxy_url)
         system = profile.wanted_os
+        known = asdict(profile)
         password = self._apply(profile, body)
         if source != (profile.proxy_kind, profile.country, profile.proxy_url):
             self._unpin(profile)  # another proxy exits elsewhere on purpose
@@ -159,6 +185,11 @@ class Agent:
             self.store.update(profile)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
+        changed = [k for k in body if known[k] != getattr(profile, k)]
+        if password and "proxy_url" not in changed:
+            changed.append("proxy_url")
+        if changed:
+            self.store.note(profile_id, "changed", fields=sorted(changed))
         now = (profile.proxy_kind, profile.country, profile.proxy_url)
         if password or source != now or system != profile.wanted_os:
             self._another_exit(profile_id)  # what is known says nothing of what is asked now
@@ -231,7 +262,27 @@ class Agent:
             if search := self._searches.get(profile_id):
                 search["changed"] = True
                 search["cancel"].set()
+        self.store.note(profile_id, "country", country=country)
         return self._pin(profile_id, country)
+
+    def keep_ip(self, profile_id: str, body: dict) -> dict:
+        """Let the profile share this IP with that other one of its site."""
+        profile = self._profile(profile_id)
+        net = history.net_of(body["ip"] if isinstance(body.get("ip"), str) else None)
+        other = body["with"] if isinstance(body.get("with"), str) else ""
+        if not net or not other:
+            raise ApiError(400, "ip and with are required: the address, and the other's id")
+        share = f"{self._profile(other).id} {net}"
+        profile.shares = [*(s for s in profile.shares if s != share), share][-50:]
+        self.store.update(profile)
+        self.store.note(profile_id, "kept", body["ip"])
+        if self.runner.status(profile_id).get("reason") == "shared":
+            self.runner.forget(profile_id)
+        return self._view(profile)
+
+    def history(self, profile_id: str) -> dict:
+        self._profile(profile_id)
+        return {"events": self.store.history(profile_id)}
 
     def _pin(self, profile_id: str, country: str = "") -> dict:
         profile = self._profile(profile_id)
@@ -264,6 +315,7 @@ class Agent:
             with self._searching(profile_id) as search:
                 return self._find_exit(self._profile(profile_id), search)
         self.store.new_session(profile_id, new_session_id())
+        self.store.note(profile_id, "new-ip")
         self._another_exit(profile_id)
         return self._pin(profile_id)
 
@@ -320,7 +372,10 @@ class Agent:
         search["tried"] = 0
 
         def attempt(session: str) -> dict:
-            return proxycheck.check(self.store, self.secrets, asked, tag + session, fits=True)
+            found = proxycheck.check(self.store, self.secrets, asked, tag + session, fits=True)
+            if found["ok"] and self.store.shared({profile.id: found["ip"]}):
+                return {**found, "ok": False}
+            return found
 
         try:
             session, found = exitos.search(
@@ -338,6 +393,7 @@ class Agent:
             if self.runner.status(profile.id)["state"] != "stopped":
                 raise ApiError(409, "the profile was started meanwhile; its exit stays")
             self.store.new_session(profile.id, session)
+            self.store.note(profile.id, "new-ip")
             self._another_exit(profile.id)
             self._checks[profile.id] = {**found, "at": time.time()}
             return self._pin(profile.id)
@@ -364,15 +420,25 @@ class Agent:
         except (RuntimeError, ValueError) as exc:
             raise ApiError(400, str(exc)) from exc
         if exit_ == self._exits.get(profile_id):
+            self._note_new_ip(profile, result)
             self._checks[profile_id] = {**result, "at": time.time()}
             settled = result["ok"] and "warning" not in result
             state = self.runner.status(profile_id)
             refused = re.search(r"\b(407|402)\b", state.get("error", ""))
             reason = state.get("reason")
             fits = reason == "system" and result.get("os") == profile.wanted_os
-            if settled and (reason == "moved" or fits or refused):
+            if settled and (reason in ("moved", "shared") or fits or refused):
                 self.runner.forget(profile_id)
         return result
+
+    def _note_new_ip(self, profile: Profile, result: dict) -> None:
+        """A running browser goes out through another IP than before: its site saw it there."""
+        now = self._one(profile)
+        if now["status"]["state"] != "running" or not result["ok"]:
+            return
+        if result["ip"] != self._present_ip(now):
+            where = {"country": result.get("country"), "city": result.get("city")}
+            self.store.note(profile.id, "ip", result["ip"], site=profile.site, up=True, **where)
 
     def nodemaven(self, body: dict | None) -> dict:
         if body is not None:
@@ -506,6 +572,10 @@ def _handler(agent: Agent, token: str):
                     return agent.new_exit(pid)
                 elif method == "POST" and action == "repin":
                     return agent.repin(pid, body)
+                elif method == "POST" and action == "keep-ip":
+                    return agent.keep_ip(pid, body or {})
+                elif method == "GET" and action == "history":
+                    return agent.history(pid)
                 elif method == "POST" and action in ("stop", "check"):
                     return getattr(agent, action)(pid)
                 elif method == "POST" and action == "cookies":

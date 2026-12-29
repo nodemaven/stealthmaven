@@ -56,7 +56,8 @@ class App:
     def __init__(self, root):
         self.store, self.runner = Store(root), Runner()
         self.secrets = Secrets(MemoryBackend())
-        self.server = ApiServer(Agent(self.store, self.runner, self.secrets), root).start()
+        self.agent = Agent(self.store, self.runner, self.secrets)
+        self.server = ApiServer(self.agent, root).start()
 
     def login(self):
         self.secrets.set(NODEMAVEN_LOGIN, "u")
@@ -612,3 +613,117 @@ def test_a_question_has_a_name(app, window):
     page.get_by_label("Select all").check()
     page.get_by_role("button", name="Delete").first.click()
     page.get_by_role("dialog", name="Delete a?").wait_for()
+
+
+def test_two_accounts_of_a_site_on_one_ip_are_told_apart(app, window, answers):
+    app.login()
+    first = app.add("Shop A", site="shop.example", country="us")
+    second = app.add("Shop B", site="shop.example", country="us")
+    app.store.open_from(first.id, "192.0.2.7")
+    page = window()
+    page.get_by_role("button", name="Check 2").click()
+    row(page, "Shop B").get_by_text("Same IP as Shop A").wait_for()
+    row(page, "Shop A").get_by_text("Ready").wait_for()
+    page.get_by_role("button", name="Need you 1").wait_for()
+
+    answers["Shop B"] = {"ok": True, "ip": "192.0.2.8", "country": "us", "city": "Austin"}
+    row(page, "Shop B").get_by_role("button", name="Give it its own IP").click()
+    page.get_by_role("button", name="Change the IP", exact=True).click()
+    row(page, "Shop B").get_by_text("Ready").wait_for()
+    row(page, "Shop B").get_by_role("button", name="Shop B", exact=True).click()
+    page.locator("#side").get_by_text("No other shop.example profile was opened").wait_for()
+    page.locator(".past").get_by_text("Asked for a new IP").wait_for()
+    assert [e["kind"] for e in app.store.history(second.id)] == ["new-ip"]
+
+
+def test_a_shared_ip_can_be_allowed_and_a_proxy_with_one_ip_can_be_replaced(app, window, answers):
+    url = "http://proxy.example:8080"
+    first = app.add("A", site="shop.example", proxy_kind="custom", proxy_url=url)
+    second = app.add("B", site="shop.example", proxy_kind="custom", proxy_url=url)
+    app.store.open_from(first.id, "192.0.2.7")
+    app.runner.states[second.id] = {
+        "state": "stopped", "reason": "shared", "ip": "192.0.2.7", "error": "e",
+    }  # fmt: skip
+    page = window()
+    row(page, "B").get_by_role("button", name="Give it another proxy").wait_for()
+    row(page, "B").get_by_role("button", name="B", exact=True).click()
+    page.locator("#side").get_by_role("button", name="Share this IP").click()
+    page.get_by_text("a ban of one can reach the other").wait_for()
+    page.locator("#dialog").get_by_role("button", name="Share this IP").click()
+    page.locator(".past").get_by_text("Allowed to share an IP").wait_for()
+    row(page, "B").get_by_role("button", name="Start").wait_for()
+    assert app.store.get(second.id).shares == [f"{first.id} 192.0.2.7"]
+
+
+def test_the_history_tells_what_happened_and_what_moved(app, window):
+    p = app.add("P", country="us")
+    for ip in ("192.0.2.7", "192.0.2.8"):
+        event, _ = app.store.open_from(p.id, ip, country="us", city="Dallas")
+        app.store.mark(event, up=True, until=time.time() + 180)
+    for _ in range(4):
+        app.store.note(p.id, "changed", fields=["country", "timezone"])
+    app.store.open_from(p.id, "192.0.2.9")
+    page = window()
+    row(page, "P").get_by_role("button", name="P", exact=True).click()
+    lines = page.locator(".past li")
+    lines.first.get_by_text("Did not open").wait_for()
+    assert "country, time zone" in lines.nth(1).inner_text() and lines.count() == 5
+    page.get_by_role("button", name="Show 2 more").click()
+    assert "192.0.2.8, another IP than before, 3 min" in lines.nth(5).inner_text()
+    assert "Opened from Dallas, United States" in lines.nth(6).inner_text()
+    assert "another" not in lines.nth(6).inner_text()
+
+
+def test_a_site_is_saved_as_its_host_and_a_wrong_one_is_told_at_its_field(app, window):
+    app.login()
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_label("Name").fill("shop")
+    page.get_by_label("Site").fill("my shop")
+    page.get_by_role("button", name="Only create").click()
+    page.get_by_text("Write it as in the address bar").wait_for()
+    page.get_by_label("Site").fill("https://www.shop.example/login")
+    page.get_by_role("button", name="Only create").click()
+    row(page, "shop").get_by_text("www.shop.example").wait_for()
+    assert app.store.list()[0].site == "www.shop.example"
+
+
+def test_the_history_follows_a_start_as_it_goes(app, window):
+    p = app.add("P", country="us")
+    page = window()
+    row(page, "P").get_by_role("button", name="P", exact=True).click()
+    page.get_by_text("Nothing yet. Every opening").wait_for()
+    app.runner.states[p.id] = {"state": "starting"}
+    event, _ = app.store.open_from(p.id, "192.0.2.7", country="us")
+    line = page.locator(".past li")
+    line.get_by_text("Opening").wait_for()
+    app.store.mark(event, up=True)
+    app.runner.states[p.id] = {
+        "state": "running",
+        "ip": "192.0.2.7",
+        "exit_country": "us",
+        "started": time.time(),
+    }
+    line.get_by_text("open now").wait_for()
+    app.store.mark(event, until=time.time() + 300)
+    app.runner.states[p.id] = {"state": "stopped"}
+    line.get_by_text("5 min").wait_for()
+
+
+def test_sharing_nobody_allowed_is_never_called_allowed(app, window):
+    first = app.add("A", site="shop.example", country="us")
+    second = app.add("B", site="shop.example", country="us")
+    event, _ = app.store.open_from(first.id, "192.0.2.7")
+    app.store.mark(event, up=True)
+    app.agent._checks[second.id] = {
+        "ok": True, "ip": "192.0.2.7", "country": "us", "at": time.time() - 7200,
+    }  # fmt: skip
+    page = window()
+    row(page, "B").get_by_role("button", name="B", exact=True).click()
+    side = page.locator("#side")
+    side.get_by_text("At the last check it had the same IP as A").wait_for()
+    app.runner.states[second.id] = {
+        "state": "running", "ip": "192.0.2.7", "exit_country": "us", "started": time.time(),
+    }  # fmt: skip
+    side.get_by_text("Same IP as A. shop.example could connect the two").wait_for()
+    assert "as you allowed" not in side.inner_text()

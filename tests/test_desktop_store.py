@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from stealthmaven_desktop.keystore import MemoryBackend, Secrets
-from stealthmaven_desktop.store import Profile, Store, split_password
+from stealthmaven_desktop.store import _SCHEMA, Profile, Store, split_password
 
 
 @pytest.fixture
@@ -120,5 +120,5 @@ def test_the_schema_version_is_recorded_and_reopening_keeps_the_data(tmp_path):
     again = Store(tmp_path)
     assert again.get(p.id).name == "keep"
     conn = sqlite3.connect(tmp_path / "profiles.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(_SCHEMA)
     conn.close()

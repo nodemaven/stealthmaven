@@ -19,6 +19,8 @@ START_TIMEOUT = 120.0
 #: For the first start on a machine, which downloads the browser.
 INSTALL_TIMEOUT = 3600.0
 CANCELLED = "the start was cancelled"
+#: How a start ends without a browser.
+ENDED = ("failed", "moved", "shared")
 
 
 def born(pid: int) -> str:
@@ -119,6 +121,7 @@ class Runner:
             if not self._owner(lock):
                 lock.unlink(missing_ok=True)  # left behind by a crash
                 status.unlink(missing_ok=True)
+                self.store.drop_unopened(profile_id)
                 return stopped
         try:
             return json.loads(status.read_text(encoding="utf-8"))
@@ -150,9 +153,15 @@ class Runner:
         with self._locks:
             self._failures.pop(profile_id, None)
             self._starts[profile_id] = this
-        state = self._start(profile_id, timeout, cdp)
+        try:
+            state = self._start(profile_id, timeout, cdp)
+        except BaseException:
+            self.store.drop_unopened(profile_id)
+            raise
+        if state["state"] != "running":
+            self.store.drop_unopened(profile_id)  # a child that was stopped could not
         if state["state"] != "running" and state.get("error") != CANCELLED:
-            why = {k: state[k] for k in ("error", "country") if k in state}
+            why = {k: state[k] for k in ("error", "country", "ip") if k in state}
             with self._locks:
                 if self._starts.get(profile_id) is this:
                     self._failures[profile_id] = {**why, "reason": state["state"]}
@@ -191,7 +200,7 @@ class Runner:
             if (state["state"] == "installing") != installing:
                 installing = not installing
                 deadline = time.monotonic() + (INSTALL_TIMEOUT if installing else timeout)
-            if state["state"] in ("running", "failed", "moved"):
+            if state["state"] in ("running", *ENDED):
                 if state["state"] != "running":
                     proc.wait(10)
                 return state
@@ -210,7 +219,7 @@ class Runner:
             state = json.loads(status.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
-        if state.get("state") in ("failed", "moved"):
+        if state.get("state") in ENDED:
             return state
         if profile_id not in self._procs:
             return {"state": "failed", "error": CANCELLED}

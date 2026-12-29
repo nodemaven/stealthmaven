@@ -331,7 +331,7 @@ def test_the_wrong_country_is_noticed_before_the_browser_starts(tmp_path, monkey
     opened = []
 
     def launch(accept_exit, **options):
-        accept_exit(SimpleNamespace(country="DE"))
+        accept_exit(SimpleNamespace(country="DE", ip="192.0.2.7"))
         opened.append(1)
 
     monkeypatch.setattr(stealthmaven, "launch", launch)
