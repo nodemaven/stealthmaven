@@ -2,3 +2,4 @@
 002-name-without-headless.patch
 003-cores-and-memory.patch
 004-gpu-name.patch
+005-fonts.patch

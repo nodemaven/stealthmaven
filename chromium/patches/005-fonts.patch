@@ -1,0 +1,137 @@
+Show pages only the fonts Windows comes with when there is a persona.
+
+--- a/base/persona.cc
++++ b/base/persona.cc
+@@ -3,6 +3,7 @@
+ #include "base/persona.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -32,6 +33,35 @@ constexpr int kSchema = 1;
+ constexpr int kMaxCores = 1024;
+ constexpr int kMaxMemoryGb = 4096;
+ 
++// PostScript names of the fonts every edition of Windows 10 or 11 has, from
++// learn.microsoft.com/typography/fonts/windows_11_font_list. Supplemental ones,
++// which come with a language, are left out. A final * stands for any ending.
++constexpr auto kWindowsFonts = std::to_array<std::string_view>({
++    "ArialMT", "Arial-*", "Bahnschrift*", "Calibri", "Calibri-*", "Cambria",
++    "Cambria-*", "CambriaMath", "Candara", "Candara-*", "CascadiaCode*",
++    "CascadiaMono*", "ComicSansMS", "ComicSansMS-*", "Consolas", "Consolas-*",
++    "Constantia", "Constantia-*", "Corbel", "Corbel-*", "CorbelLight",
++    "CorbelLight-*", "CourierNewPSMT", "CourierNewPS-*", "Ebrima", "Ebrima-*",
++    "FranklinGothic-Medium", "FranklinGothic-MediumItalic", "Gabriola",
++    "Gadugi", "Gadugi-*", "Georgia", "Georgia-*", "HoloLensMDL2Assets",
++    "Impact", "InkFree", "JavaneseText", "LeelawadeeUI", "LeelawadeeUI-*",
++    "LucidaConsole", "LucidaSansUnicode", "MS-Gothic", "MS-PGothic",
++    "MS-UIGothic", "MVBoli", "MalgunGothic*", "Marlett", "Microsoft Himalaya",
++    "Microsoft-Yi-Baiti", "MicrosoftJhengHei*", "MicrosoftNewTaiLue",
++    "MicrosoftNewTaiLue-*", "MicrosoftPhagsPa", "MicrosoftPhagsPa-*",
++    "MicrosoftSansSerif", "MicrosoftTaiLe", "MicrosoftTaiLe-*",
++    "MicrosoftYaHei*", "Ming-Lt-HKSCS-ExtB", "MingLiU-ExtB", "MongolianBaiti",
++    "MyanmarText", "MyanmarText-*", "NSimSun", "NirmalaUI", "NirmalaUI-*",
++    "PMingLiU-ExtB", "PalatinoLinotype-*", "SegoeFluentIcons",
++    "SegoeMDL2Assets", "SegoePrint", "SegoePrint-*", "SegoeScript",
++    "SegoeScript-*", "SegoeUI", "SegoeUI-*", "SegoeUIBlack", "SegoeUIBlack-*",
++    "SegoeUIEmoji", "SegoeUIHistoric", "SegoeUISymbol", "SegoeUIVariable*",
++    "SimSun", "SimSun-ExtB", "Sitka*", "Sylfaen", "SymbolMT", "Tahoma",
++    "Tahoma-*", "TimesNewRomanPSMT", "TimesNewRomanPS-*", "Trebuchet-*",
++    "TrebuchetMS", "TrebuchetMS-*", "Verdana", "Verdana-*", "Webdings",
++    "Wingdings-Regular", "YuGothic-*", "YuGothicUI-*",
++});
++
+ constinit Persona g_persona;
+ 
+ // Reads a whole number from 1 to `max` into `out`. A missing one is fine and
+@@ -134,6 +164,19 @@ void InitializePersonaInChild(const CommandLine& command_line) {
+   g_persona = *persona;
+ }
+ 
++bool PersonaShowsFont(std::string_view postscript_name) {
++  // A font without a name cannot be judged, and hiding it could leave text
++  // with no font at all.
++  if (!g_persona.active || postscript_name.empty()) {
++    return true;
++  }
++  return std::ranges::any_of(kWindowsFonts, [&](std::string_view font) {
++    return font.ends_with('*')
++               ? postscript_name.starts_with(font.substr(0, font.size() - 1))
++               : postscript_name == font;
++  });
++}
++
+ const Persona& GetPersona() {
+   return g_persona;
+ }
+--- a/base/persona.h
++++ b/base/persona.h
+@@ -6,6 +6,7 @@
+ #include <stdint.h>
+ 
+ #include <array>
++#include <string_view>
+ 
+ #include "base/base_export.h"
+ #include "base/memory/read_only_shared_memory_region.h"
+@@ -48,6 +49,11 @@ BASE_EXPORT void InitializePersonaInChild(const CommandLine& command_line);
+ // All zeros without a persona file.
+ BASE_EXPORT const Persona& GetPersona();
+ 
++// Whether a page may see the installed font with this PostScript name. With a
++// persona these are the fonts Windows itself comes with: the ones added since
++// tell this computer from others, the same way in every profile.
++BASE_EXPORT bool PersonaShowsFont(std::string_view postscript_name);
++
+ // For launching children. Invalid without a persona file.
+ BASE_EXPORT const ReadOnlySharedMemoryRegion& GetPersonaRegion();
+ 
+--- a/content/browser/font_access/font_enumeration_data_source_win.cc
++++ b/content/browser/font_access/font_enumeration_data_source_win.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/location.h"
+ #include "base/notreached.h"
++#include "base/persona.h"
+ #include "base/sequence_checker.h"
+ #include "base/threading/scoped_blocking_call.h"
+ #include "content/browser/font_access/font_enumeration_cache.h"
+@@ -223,7 +224,7 @@ blink::FontEnumerationTable FontEnumerationDataSourceWin::GetFonts(
+ 
+       std::optional<std::string> postscript_name =
+           GetFontPostScriptName(font.Get());
+-      if (!postscript_name)
++      if (!postscript_name || !base::PersonaShowsFont(*postscript_name))
+         continue;
+ 
+       bool success = fonts_seen.emplace(*postscript_name).second;
+--- a/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
++++ b/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
+@@ -40,6 +40,7 @@
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/persona.h"
+ #include "base/trace_event/trace_event.h"
+ #include "skia/ext/font_utils.h"
+ #include "third_party/blink/public/platform/web_font_prewarmer.h"
+@@ -481,6 +482,17 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+     }
+   }
+ 
++  // The last resort is for the browser to have some font at all, not for a page
++  // to ask for one.
++  if (alternate_font_name != AlternateFontName::kLastResort) {
++    SkString postscript_name;
++    if (typeface->getPostScriptName(&postscript_name) &&
++        !base::PersonaShowsFont(
++            std::string_view(postscript_name.c_str(), postscript_name.size()))) {
++      return nullptr;
++    }
++  }
++
+   bool synthetic_bold_requested =
+       (font_description.Weight() >= kBoldThreshold && !typeface->isBold()) ||
+       font_description.IsSyntheticBold();
