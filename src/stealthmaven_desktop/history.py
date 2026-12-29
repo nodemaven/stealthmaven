@@ -151,23 +151,27 @@ def last_written(conn: sqlite3.Connection) -> dict[str, float]:
     return dict(conn.execute("SELECT profile, MAX(written) FROM events GROUP BY profile"))
 
 
-def _stays(conn: sqlite3.Connection, net: str, sites: dict) -> dict[str, tuple]:
-    """Who is on this IP or was within `MEMORY`: profile id -> (order, last there). The order
-    is by when the present stay began: one without a longer gap between two openings.
-    Openings as an account of the present site go before others, which it did not see."""
+def _stays(conn: sqlite3.Connection, net: str, site: str, known: dict) -> dict[str, tuple]:
+    """Which accounts of `site` are on this IP or were within `MEMORY`: profile id -> (order,
+    last there). The order is by when the present stay began: one without a longer gap
+    between two openings. Openings on `site` go before others, which it did not see. A
+    profile that is for another site by now counts by those on this one alone."""
     now = time.time()
     stays: dict[str, tuple[float, float, float]] = {}
     rows = conn.execute("SELECT profile, at, data FROM events WHERE net = ? ORDER BY at", (net,))
     for pid, at, data in rows:
-        if pid not in sites:
+        if pid not in known:
             continue
         said = json.loads(data)
+        there = same_site(said.get("site", ""), site)
+        if not there and not same_site(known[pid].site, site):
+            continue
         if not said.get("up") and now - at > STARTING:
             continue
         came, as_site, last = stays.get(pid, (at, float("inf"), at))
         if at - last > MEMORY:
             came, as_site = at, float("inf")
-        if as_site == float("inf") and same_site(said.get("site", ""), sites[pid].site):
+        if as_site == float("inf") and there:
             as_site = at
         stays[pid] = (came, as_site, max(last, said.get("until", at)))
     return {
@@ -180,20 +184,21 @@ def _stays(conn: sqlite3.Connection, net: str, sites: dict) -> dict[str, tuple]:
 def shared(conn: sqlite3.Connection, profiles: list, ips: dict[str, str]) -> dict[str, dict]:
     """For each profile id in `ips`, the profile of its site that came to that IP before it,
     if there is one. `kept` says that the person let the two share it."""
-    sites = {p.id: p for p in profiles if p.site}
+    known = {p.id: p for p in profiles}
     found, stays = {}, {}
     for pid, ip in ips.items():
         net = net_of(ip)
-        if pid not in sites or not net:
+        mine = known.get(pid)
+        if not mine or not mine.site or not net:
             continue
-        if net not in stays:
-            stays[net] = _stays(conn, net, sites)
-        mine = sites[pid]
-        since = stays[net].get(pid, ((float("inf"), float("inf")), 0))[0]
+        key = net, owner_of(mine.site)
+        if key not in stays:
+            stays[key] = _stays(conn, net, mine.site, known)
+        since = stays[key].get(pid, ((float("inf"), float("inf")), 0))[0]
         earlier = [
-            (f"{other} {net}" in mine.shares, order, last, sites[other])
-            for other, (order, last) in stays[net].items()
-            if other != pid and order < since and same_site(mine.site, sites[other].site)
+            (f"{other} {net}" in mine.shares, order, last, known[other])
+            for other, (order, last) in stays[key].items()
+            if other != pid and order < since
         ]
         if earlier:
             kept, _, last, other = min(earlier, key=lambda e: e[:2])  # one not allowed first

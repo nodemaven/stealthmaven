@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import history
 from .keystore import Secrets, nodemaven_login
 from .store import Store
 
@@ -118,15 +119,24 @@ class Runner:
         with self._locks:
             if not lock.exists():
                 return stopped
-            if not self._owner(lock):
-                self.store.drop_unopened(profile_id)  # while the lock keeps a start away
-                lock.unlink(missing_ok=True)  # left behind by a crash
-                status.unlink(missing_ok=True)
+            if not self._owner(lock) and self._clear(profile_id):
                 return stopped
         try:
             return json.loads(status.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {"state": "starting"}
+
+    def _clear(self, profile_id: str) -> bool:
+        """Remove what a crash left behind. False when the profile has an owner after all:
+        another copy of the app may have cleared it and started it since it was looked at."""
+        lock, status, _ = self._paths(profile_id)
+        with self.store.alone() as conn:
+            if self._owner(lock):
+                return False
+            history.drop_unopened(conn, profile_id)
+            status.unlink(missing_ok=True)
+            lock.unlink(missing_ok=True)  # the last: from here on a start may come
+        return True
 
     def _env(self, profile_id: str) -> dict[str, str]:
         profile = self.store.get(profile_id)
@@ -178,7 +188,7 @@ class Runner:
         proc = None
         try:
             proc = self._spawn(profile_id, cdp)
-            with self._locks:
+            with self._locks, self.store.alone():  # half written it looks left behind
                 owner = {"pid": proc.pid, "born": born(proc.pid)}
                 lock.write_text(json.dumps(owner), encoding="utf-8")
         except BaseException:

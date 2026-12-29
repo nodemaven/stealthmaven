@@ -453,7 +453,7 @@ def test_a_dead_start_is_cleared_before_the_next_can_begin(store, two, monkeypat
     lock = store.profile_dir(two[0].id) / "running.lock"
     lock.write_text(json.dumps({"pid": 0, "born": "long ago"}))
     held = []
-    monkeypatch.setattr(store, "drop_unopened", lambda pid: held.append(lock.exists()))
+    monkeypatch.setattr(history, "drop_unopened", lambda *_: held.append(lock.exists()))
     Runner(store).status(two[0].id)
     assert held == [True] and not lock.exists()
 
@@ -533,6 +533,30 @@ def test_the_open_browser_holds_the_ip_it_is_on_and_no_longer_the_one_before(sto
     assert (now["ip"], now["until"]) == (OTHER_IP, clock[0])
     assert (before["ip"], before["until"]) == (IP, left)
     assert store.shared({second.id: OTHER_IP}) and not store.shared({second.id: IP})
+
+
+def test_a_new_ip_counts_for_the_site_the_open_browser_is_on(store, two):
+    one, second = two
+    opened(store, one, IP)
+    one.site = "other.example"
+    store.update(one)
+    store.moved_to(store.get(one.id), OTHER_IP)
+    assert store.history(one.id)[0]["site"] == second.site
+    assert store.shared({second.id: OTHER_IP})[second.id]["name"] == "one"
+
+
+@pytest.mark.parametrize("site", ["other.example", ""])
+def test_an_account_a_site_saw_counts_after_its_profile_went_to_another_site(
+    store, two, clock, site
+):
+    one, second = two
+    opened(store, one)
+    one.site = site
+    store.update(one)
+    assert store.shared({second.id: IP})[second.id]["name"] == "one"
+    clock[0] += 31 * DAY
+    opened(store, one)  # not on that site any more
+    assert not store.shared({second.id: IP})
 
 
 def test_a_start_goes_to_the_site_it_was_checked_for(store, two, launched, monkeypatch):

@@ -196,6 +196,13 @@ class Store:
         finally:
             conn.close()
 
+    @contextmanager
+    def alone(self) -> Iterator[sqlite3.Connection]:
+        """While this is held, no other process writes to the database or is in here."""
+        with self._db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
     def _migrate(self) -> None:
         with self._db() as conn:
             conn.execute("BEGIN IMMEDIATE")  # a step and its number go in together
@@ -303,7 +310,9 @@ class Store:
                 return
             if now:
                 history.mark(conn, now[0], until=time.time())
-            history.add(conn, profile.id, "ip", ip, profile.site, up=True, **data)
+            # The open browser is on the site it started with, whatever the profile says now.
+            site = now[1].get("site", profile.site) if now else profile.site
+            history.add(conn, profile.id, "ip", ip, site, up=True, **data)
 
     def drop_unopened(self, profile_id: str) -> None:
         """Forget starts that ended without a browser: no site saw them."""
