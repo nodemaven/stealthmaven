@@ -30,7 +30,8 @@ def _refusing_proxy(status):
 
 @pytest.mark.parametrize(
     "status, attempts",
-    [(503, 3), (407, 1)],  # an exit that is briefly away is worth asking again, a bad login is not
+    # An exit briefly away is worth asking again; a bad login and a city without IPs are not.
+    [(503, 3), (407, 1), (406, 1)],
 )
 def test_a_refusing_proxy_is_named_and_only_a_passing_failure_is_retried(
     tmp_path, status, attempts

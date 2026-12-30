@@ -20,7 +20,7 @@ from stealthmaven_desktop.store import Profile, Store
 SECRET = "-".join(["not", "for", "the", "screen"])
 
 
-# patchright reports no page errors by itself.
+# patchright reports no page errors by itself, and runs scripts where they do not show.
 ERRORS = """() => { window.errors = [];
   addEventListener("error", (e) => window.errors.push(e.message));
   addEventListener("unhandledrejection", (e) => window.errors.push(String(e.reason))); }"""
@@ -103,13 +103,13 @@ def window(app, browser):
         page.set_default_timeout(8000)
         opened.append(page)
         page.goto(f"{app.server.url}/#token={app.server.token}")
-        page.evaluate(ERRORS)
+        page.evaluate(ERRORS, isolated_context=False)
         page.wait_for_selector("h1")
         return page
 
     yield show
     for page in opened:
-        errors = page.evaluate("window.errors")
+        errors = page.evaluate("window.errors", isolated_context=False)
         page.close()
         assert errors == []
 

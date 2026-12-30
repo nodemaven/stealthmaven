@@ -146,10 +146,11 @@ def test_a_search_that_finds_nothing_leaves_the_exit_as_it_was(agent, monkeypatc
     assert agent.get(p.id)["search"] is None
 
 
-def test_a_refused_login_ends_the_search_at_once(agent, monkeypatch):
-    refused = {"ok": False, "error": "the proxy answered: HTTP/1.1 407 Auth"}
+@pytest.mark.parametrize("status", ["407 Auth", "402 Pay", "406 Not Acceptable"])
+def test_a_refusal_ends_the_search_at_once(agent, monkeypatch, status):
+    refused = {"ok": False, "error": f"the proxy answered: HTTP/1.1 {status}"}
     p, exits, _ = play(agent, monkeypatch, {"os": "linux"}, [refused] * 12)
-    with pytest.raises(ApiError, match="407"):
+    with pytest.raises(ApiError, match=status):
         agent.new_exit(p.id)
     assert len(exits.asked) <= 2 * exitos.PARALLEL
 
@@ -362,9 +363,10 @@ def test_a_refused_start_says_why_until_an_exit_fits(agent, monkeypatch):
     assert agent.status(p.id) == {"state": "stopped"}
 
 
-def test_a_search_a_wrong_login_ended_is_the_proxys_failure(agent, monkeypatch):
-    refused = {"ok": False, "os": None, "error": "the proxy answered: HTTP/1.1 407"}
+@pytest.mark.parametrize("status", ["407 Auth", "402 Pay", "406 Not Acceptable"])
+def test_a_search_a_refusal_ended_is_the_proxys_failure(agent, monkeypatch, status):
+    refused = {"ok": False, "os": None, "error": f"the proxy answered: HTTP/1.1 {status}"}
     p, _, _ = play(agent, monkeypatch, {"os": "linux"}, [refused])
-    with pytest.raises(ApiError, match="407"):
+    with pytest.raises(ApiError, match=status):
         agent.start(p.id, {})
     assert agent.status(p.id)["reason"] == "failed"

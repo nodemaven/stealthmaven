@@ -1,6 +1,7 @@
 """The NodeMaven dashboard: the key, the traffic left, cities, static IPs. No network."""
 
 import json
+import socket
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -417,10 +418,10 @@ def test_all_pages_of_orders(keyed, dashboard, monkeypatch):
 
 
 def test_an_account_without_static_ips(keyed, dashboard):
-    assert keyed.static_ips() == {"ips": []}
+    assert keyed.static_ips() == {"ips": [], "unread": 0}
     dashboard.rules["/isp/"] = (400, {"description": "ISP Proxy Access Denied"})
     keyed._answers.clear()
-    assert keyed.static_ips() == {"ips": []}
+    assert keyed.static_ips() == {"ips": [], "unread": 0}
 
 
 def test_an_ip_that_cannot_be_read_is_left_out(keyed, dashboard):
@@ -475,3 +476,75 @@ def test_a_static_ip_is_for_new_profiles(keyed, dashboard):
 def test_an_ipv6_address_is_bracketed(dashboard):
     dashboard.add_order(ip="2001:db8::7")
     assert account.static_url(KEY, ORDER, "one").endswith("@[2001:db8::7]:8000")
+
+
+# What the dashboard or a script gets wrong
+
+
+def test_half_an_answer_is_no_answer(monkeypatch, keyed):
+    def serve(answer):
+        listener = socket.create_server(("127.0.0.1", 0))
+        monkeypatch.setattr(account, "API", f"http://127.0.0.1:{listener.getsockname()[1]}/")
+
+        def once():
+            with listener, listener.accept()[0] as asked:
+                asked.recv(4096)
+                asked.sendall(answer)
+
+        Thread(target=once, daemon=True).start()
+
+    for answer in (b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{", b"nonsense\r\n\r\n"):
+        serve(answer)
+        assert "does not answer" in keyed.account()["error"]
+
+
+def test_what_is_known_is_said_without_asking(keyed, dashboard):
+    assert keyed.account(ask=False) == {"key": True, "error": ""}
+    assert dashboard.asked == []
+    keyed.account()
+    assert keyed.account(ask=False)["left"] == 3_200_000_000
+
+
+def test_traffic_below_nothing_is_nothing(keyed, dashboard):
+    dashboard.me["data"] = -5
+    assert keyed.account()["left"] == 0
+
+
+def test_the_same_city_in_other_words_changes_nothing(keyed):
+    made = keyed.create({"name": "a", **NYC})
+    profile = keyed.store.get(made["id"])
+    profile.pinned_country = "us"
+    keyed.store.update(profile)
+    now = keyed.update(made["id"], {"region": "New York", "city": "New York City"})
+    assert now["pinned_country"] == "us" and now["city"] == "new_york_city"
+    assert [e for e in keyed.store.history(made["id"]) if e["kind"] == "changed"] == []
+
+
+def test_a_new_region_drops_the_city(keyed):
+    made = keyed.create({"name": "a", **NYC})
+    now = keyed.update(made["id"], {"region": "Ohio"})
+    assert (now["country"], now["region"], now["city"]) == ("us", "ohio", "")
+
+
+def test_an_order_that_cannot_be_read_does_not_hide_the_others(keyed, dashboard):
+    dashboard.add_order("a")
+    dashboard.add_order("b", ip="192.0.2.8")
+    dashboard.rules["/isp/a"] = (500, SECRET)
+    found = keyed.static_ips()
+    assert [i["ip"] for i in found["ips"]] == ["192.0.2.8"] and found["unread"] == 1
+    dashboard.rules["/isp/b"] = (500, SECRET)
+    keyed._answers.clear()
+    with refused(502):
+        keyed.static_ips()
+
+
+@pytest.mark.parametrize("status", [400, 404])
+def test_an_order_that_is_gone(keyed, dashboard, status):
+    dashboard.add_order()
+    keyed.static_ips()
+    dashboard.rules[f"/isp/{ORDER}"] = (status, {})
+    with refused(400) as caught:
+        keyed.create({"name": "a", "static_ip": f"{ORDER}/one"})
+    assert "not in the order any more" in str(caught.value)
+    keyed._answers.clear()
+    assert keyed.static_ips() == {"ips": [], "unread": 0}

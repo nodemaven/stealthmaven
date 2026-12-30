@@ -43,12 +43,9 @@ from .keystore import (
     nodemaven_login,
 )
 from .runner import Runner
-from .store import NOT_A_DAY, Profile, Store, private_write, split_password
+from .store import NOT_A_DAY, Profile, Store, place_code, private_write, split_password
 
 STATIC = Path(__file__).parent / "ui"
-#: The proxy's own refusals, which another try does not change: the login, the traffic, the
-#: city.
-REFUSED = re.compile(r"\b(407|402|406)\b")
 #: How long an answer of the NodeMaven dashboard is used again, in seconds.
 ACCOUNT_FRESH, CITIES_FRESH = 60, 3600
 MAX_BODY = 20_000_000  # a cookie file of a long-used browser runs to several MB
@@ -216,8 +213,14 @@ class Agent:
         source = (profile.proxy_kind, profile.place, profile.proxy_url)
         system = profile.wanted_os
         known = asdict(profile)
+        for place in body.keys() & {"region", "city"}:
+            if isinstance(body[place], str):  # the same place in other words is the same
+                body = {**body, place: place_code(body[place])}
+        # What is not named and was in the old country or region is not in the new one.
         if body.get("country", profile.country) != profile.country:
-            body = {"region": "", "city": "", **body}  # the old ones are not there
+            body = {"region": "", "city": "", **body}
+        if body.get("region", profile.region) != profile.region:
+            body = {"city": "", **body}
         password = self._apply(profile, body)
         if source != (profile.proxy_kind, profile.place, profile.proxy_url):
             self._unpin(profile)  # another proxy exits elsewhere on purpose
@@ -265,7 +268,7 @@ class Agent:
                 self._fit_system(profile_id)
             except NoFit as exc:
                 if exit_ == self._exits.get(profile_id):
-                    proxy = REFUSED.search(str(exc))
+                    proxy = exitos.refused(str(exc))
                     self.runner.fail(profile_id, "failed" if proxy else "system", str(exc))
                 raise
         try:
@@ -553,7 +556,7 @@ class Agent:
             self._checks[profile_id] = {**result, "at": time.time()}
             settled = result["ok"] and "warning" not in result
             state = self.runner.status(profile_id)
-            refused = REFUSED.search(state.get("error", ""))
+            refused = exitos.refused(state.get("error", ""))
             reason = state.get("reason")
             fits = reason == "system" and result.get("os") == profile.wanted_os
             if settled and (reason in ("moved", "shared") or fits or refused):
@@ -592,14 +595,16 @@ class Agent:
             self._answers[key, what, about] = time.time(), said
         return said
 
-    def account(self) -> dict:
-        """The traffic left. Without an answer, the last one stands, and `error` says why."""
+    def account(self, ask: bool = True) -> dict:
+        """The traffic left. Without an answer, the last one stands, and `error` says why.
+        With `ask` off, only what is known by now, at once."""
         key = nodemaven_apikey(self.secrets)
         result = {"key": bool(key), "error": ""}
         if not key:
             return result
         try:
-            self._ask("me", account.me, ACCOUNT_FRESH)
+            if ask:
+                self._ask("me", account.me, ACCOUNT_FRESH)
         except RuntimeError as exc:
             result["error"] = str(exc)
             if isinstance(exc, account.KeyRefused):
@@ -652,7 +657,8 @@ class Agent:
             if profile.proxy_kind == "custom":
                 at = urlsplit(profile.proxy_url)
                 users.setdefault((at.hostname, at.port), []).append(profile.id)
-        return {"ips": [{**ip, "profiles": users.get((ip["ip"], ip["port"]), [])} for ip in found]}
+        ips = [{**ip, "profiles": users.get((ip["ip"], ip["port"]), [])} for ip in found["ips"]]
+        return {"ips": ips, "unread": found["unread"]}
 
     def _static(self, body: dict) -> dict:
         """The proxy of a new profile that is to have one of the account's static IPs."""
@@ -771,7 +777,7 @@ def _handler(agent: Agent, token: str):
             elif path == "/api/v1/engines" and method == "GET":
                 return agent.engines()
             elif path == "/api/v1/account" and method == "GET":
-                return agent.account()
+                return agent.account(ask=q.get("ask") != "0")
             elif path == "/api/v1/cities" and method == "GET":
                 return agent.cities(q)
             elif path == "/api/v1/static-ips" and method == "GET":

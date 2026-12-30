@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from . import cookies as cookie_files
-from . import copies
+from . import copies, exitos
 from .cookies import load_into
 from .store import Profile, Store
 
@@ -104,8 +104,7 @@ def moved(profile: Profile, country: str | None) -> bool:
 def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
     """`launch`, asked again when the exit did not answer: a residential exit can be away
     for a moment. The session stays the same, so the profile keeps its exit. A refusal that
-    will not pass by itself (407 wrong login, 402 no traffic, 406 no IP in the city) is not
-    repeated.
+    will not pass by itself is not repeated.
 
     A browser stopped a moment ago may still be closing on a busy computer, and holds the
     profile until it is gone."""
@@ -117,7 +116,7 @@ def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
         try:
             return launch(**options)
         except LookupFailed as exc:
-            if attempt == attempts or any(code in str(exc) for code in (" 407", " 402", " 406")):
+            if attempt == attempts or exitos.refused(str(exc)):
                 raise
             attempt += 1
         except Exception as exc:  # noqa: BLE001 - the driver has no type for it

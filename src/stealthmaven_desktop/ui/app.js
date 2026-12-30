@@ -35,6 +35,8 @@ let copying = null; // {when, size, full}: the settings of copies, once they are
 let onlyWrong = null; // whether Connections shows problems only; null until it is chosen
 let lanes = PAGE; // how many of its IPs are drawn
 let account = {}; // {key, left, frozen, same, at, error}: what the NodeMaven dashboard says
+let accountAt = 0; // counts the changes of the key: an answer about the one before is dropped
+let cityAsk = 0; // the timer or request for the cities, while there is one
 let fixedIps = null; // {ips, error}: the account's static IPs, once they are asked for
 const cities = new Map(); // country -> {list, error}: its cities, once they are asked for
 const marked = new Set();
@@ -51,6 +53,7 @@ let importing = false; // profiles from a file are being made
 // get their focus and cursor back, so a redraw does not disturb the person.
 
 function draw() {
+  if (!view) return; // the profiles are not here yet
   const had = document.activeElement;
   const key = had && had.dataset ? had.dataset.k : null;
   const cursor = key && had.tagName === "INPUT" && had.type !== "checkbox" ? had.selectionStart : null;
@@ -670,7 +673,7 @@ function checks(p, wrong, at) {
   const os = at && p.check?.os;
   const where = at && [at.city, country(at.country)].filter(Boolean).join(", ");
   const near = at && at.city && p.proxy_kind === "nodemaven" && p.city && placeName(p.city) !== at.city
-    ? ` You asked for ${placeName(p.city)}: the IP is near it, or its city is not known exactly.` : "";
+    ? ` You asked for ${placeName(p.city)}. Most often it is a town near it, or the city of the IP is not known exactly.` : "";
   const follows = p.timezone || p.locale ? "Time zone or language is set by hand" : "Time zone and language follow it";
   const row = (mark, name, text) => el("li", { class: mark }, el("b", {}, mark === "bad" ? `${name}: fix this` : name), text);
   return [
@@ -1041,25 +1044,25 @@ function formView() {
       button("Cancel", go("list"), { class: "plain" })))];
 }
 
-const cityOf = (p) => p.city && `${placeName(p.city)}, ${placeName(p.region)}`;
+const cityOf = (p) => (p.city ? `${placeName(p.city)}, ${placeName(p.region)}` : p.region && `Any city in ${placeName(p.region)}`);
 const placeOf = (ip) => [ip.city, ip.country && country(ip.country)].filter(Boolean).join(", ");
 
 function cityField() {
   const known = cities.get(form.country);
-  if (account.key && !known) loadCities(form.country);
+  if (account.key && !known) wantCities();
   const list = known?.list || [];
-  const listed = !form.city || list.some((c) => c.city === form.city && c.region === form.region);
+  const listed = !form.region || list.some((c) => c.city === form.city && c.region === form.region);
   const option = (c) => el("option", { value: `${c.region}/${c.city}` }, `${c.name}, ${c.region_name}`);
   const group = (label, many) => {
     const these = list.filter((c) => c.many === many);
     return these.length ? el("optgroup", { label }, these.map(option)) : null;
   };
   const hint = !account.key ? "To choose one, add your dashboard key in Settings."
-    : !known || known.loading ? "Loading the cities"
+    : !known ? "Loading the cities"
       : known.error ? known.error
-        : "The IP is in the city or near it. Another city does not stop the profile from opening.";
+        : "The IP is usually in the city or near it. Another city does not stop the profile from opening.";
   return field("city", "City", (attrs) => el("select", {
-    ...attrs, value: form.city ? `${form.region}/${form.city}` : "",
+    ...attrs, value: form.region ? `${form.region}/${form.city}` : "",
     oninput: (e) => {
       const [region, ...rest] = e.target.value.split("/");
       Object.assign(form, { region, city: rest.join("/") });
@@ -1078,15 +1081,26 @@ function drawCity() {
   if (focused) focusOn("city");
 }
 
-async function loadCities(of) {
-  cities.set(of, { loading: true });
-  try {
-    cities.set(of, { list: (await api("GET", `cities?country=${of}`)).cities });
-  } catch (e) {
-    cities.set(of, { error: e.message });
-    setTimeout(() => { if (cities.get(of)?.error) cities.delete(of); }, 10000); // then a redraw asks again
-  }
-  if (form.country === of) drawCity();
+/** One request at a time, for the country that is chosen by then: a person who goes through
+ * the list with the arrow keys passes many, and a slow answer to each would hold up the rest
+ * of the window. */
+function wantCities() {
+  cityAsk ||= setTimeout(async () => {
+    const of = form.country;
+    const key = accountAt;
+    if (view === "form" && of && !cities.has(of)) {
+      let said;
+      try {
+        said = { list: (await api("GET", `cities?country=${of}`)).cities };
+      } catch (e) {
+        said = { error: e.message };
+        setTimeout(() => { if (cities.get(of) === said) cities.delete(of); }, 10000); // then a redraw asks again
+      }
+      if (key === accountAt) cities.set(of, said);
+    }
+    cityAsk = 0;
+    drawCity(); // asks for the country chosen meanwhile
+  }, 300);
 }
 
 /** Which field an error of the API is about. */
@@ -1376,6 +1390,7 @@ function traffic() {
   const { left, frozen, same, at, error } = account;
   const line = (text, bad) => el("b", { class: bad ? "state bad" : null }, text);
   const more = (text) => el("small", { class: "sub" }, text);
+  if (left == null && !error) return [more("Asking NodeMaven for the traffic left")];
   if (left == null) return [line("Traffic not known", true), more(error)];
   return [
     line(left ? `${inMb(left)} left` : "No traffic left", left < LOW),
@@ -1386,8 +1401,11 @@ function traffic() {
 }
 
 async function loadAccount() {
+  const before = accountAt;
   try {
-    account = await api("GET", "account");
+    const said = await api("GET", "account");
+    if (before !== accountAt) return;
+    account = said;
   } catch {
     return; // the app itself does not answer, and says so elsewhere
   }
@@ -1398,7 +1416,7 @@ async function loadAccount() {
 async function loadFixedIps() {
   const mine = (fixedIps = {});
   try {
-    mine.ips = (await api("GET", "static-ips")).ips;
+    Object.assign(mine, await api("GET", "static-ips"));
   } catch (e) {
     mine.error = e.message;
   }
@@ -1420,13 +1438,14 @@ const rowsOf = (heads, rows) => el("div", { class: "scroll" }, el("table", {},
 
 function fixedPanel() {
   if (account.key && !fixedIps) loadFixedIps();
-  const { ips, error } = fixedIps || {};
+  const { ips, unread, error } = fixedIps || {};
   const soon = (ip) => new Date(ip.expires) - Date.now() < 3 * 864e5;
   const until = (ip) => (ip.expires ? new Date(ip.expires).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "Not known");
   return el("div", { class: "panel" }, el("h2", {}, "Static IPs"),
     el("p", {}, "One address that stays the same for as long as you pay for it. They are bought in the NodeMaven dashboard."),
     error ? alert("Not read", error) : null,
-    ips && !ips.length ? el("p", {}, "There are none on this account.") : null,
+    unread ? alert("Not all are here", `${count(unread, "order")} could not be read. Open this screen again to retry.`) : null,
+    ips && !ips.length && !unread ? el("p", {}, "There are none on this account.") : null,
     account.key && !ips && !error ? el("p", {}, "Loading") : null,
     ips && ips.length
       ? rowsOf(["IP", "Paid until", "Profiles", ""], ips.map((ip) => el("tr", {},
@@ -1474,18 +1493,21 @@ function proxies() {
 
 const typed = { key: "", error: "", saving: false };
 
-async function saveKey(key) {
+/** `forget`: drop the saved key. Not what an empty field means. */
+async function saveKey(key, forget) {
   if (typed.saving) return;
-  if (key === "" && !account.key) typed.error = "Paste the key first.";
+  if (key === "" && !forget) typed.error = "Paste the key first.";
   else {
     typed.saving = true;
     draw();
     try {
-      account = await api("POST", "settings/account", { key });
+      const said = await api("POST", "settings/account", { key });
+      accountAt += 1;
+      account = said;
       Object.assign(typed, { key: "", error: "" });
       cities.clear();
       fixedIps = null;
-      toast(account.key ? "The key works and is saved" : "The key is forgotten");
+      toast(!forget ? "The key works and is saved" : account.key ? "Forgotten here. NODEMAVEN_APIKEY on this computer still has a key" : "The key is forgotten");
     } catch (e) {
       typed.error = e.message;
     }
@@ -1505,7 +1527,7 @@ function keyPanel() {
     typed.error ? alert("Not saved", typed.error, "alert") : null,
     el("div", { class: "buttons" },
       el("button", { class: "main", disabled: typed.saving, "data-k": "save-key" }, typed.saving ? "Asking the dashboard" : "Save the key"),
-      account.key ? button("Forget the key", () => saveKey(""), { class: "plain", disabled: typed.saving }) : null));
+      account.key ? button("Forget the key", () => saveKey("", true), { class: "plain", disabled: typed.saving }) : null));
 }
 
 const COPY_WHEN = [["close", "Every time a profile closes"], ["day", "Once a day"], ["never", "Never"]];
@@ -1599,6 +1621,7 @@ document.addEventListener("click", (e) => {
   try {
     [loginSaved, engines] = await Promise.all([
       api("GET", "settings/nodemaven").then((r) => r.configured), api("GET", "engines")]);
+    account = await api("GET", "account?ask=0"); // whether there is a key, before the dashboard answers
   } catch (e) {
     toast(e.message);
   }

@@ -8,6 +8,7 @@ of a connection sees the packet, so a public service that repeats it is asked.
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -61,6 +62,12 @@ class NotFound(RuntimeError):
     """The search ended without a fitting exit. The message is for the person."""
 
 
+def refused(error: str) -> bool:
+    """Whether the proxy said no to what it was asked, which another try does not change:
+    407 the login, 402 the traffic, 406 no IP in the city."""
+    return bool(re.search(r" (402|406|407)\b", error))
+
+
 def search(
     want: str,
     attempt: Callable[[str], dict],
@@ -88,7 +95,7 @@ def search(
                 ended += 1
                 if result["ok"]:
                     return session, result
-                if any(code in result.get("error", "") for code in (" 407", " 402", " 406")):
+                if refused(result.get("error", "")):
                     raise NotFound(result["error"])  # so would every other session
                 if result.get("os"):
                     seen[result["os"]] += 1

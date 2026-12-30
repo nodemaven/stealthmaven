@@ -43,6 +43,11 @@ def home() -> Path:
     return Path.home() / ".local" / "share" / "stealthmaven-desktop"
 
 
+def place_code(text: str) -> str:
+    """The gateway's code of a city or region, from the code or the name."""
+    return re.sub(r"\s+", "_", text.strip()).lower()
+
+
 @dataclass
 class Profile:
     name: str
@@ -100,9 +105,7 @@ class Profile:
             self._check_custom_proxy()
 
     def _check_place(self) -> None:
-        self.region, self.city = (
-            re.sub(r"\s+", "_", v.strip()).lower() for v in (self.region, self.city)
-        )
+        self.region, self.city = place_code(self.region), place_code(self.city)
         for name, value, needs in (
             ("region", self.region, self.country),
             ("city", self.city, self.region),

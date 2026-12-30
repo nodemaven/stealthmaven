@@ -290,15 +290,16 @@ export function readProfiles(text, existing) {
     if (v.exit_os && !v.proxy) body.exit_os = v.exit_os.toLowerCase();
     if (v.proxy) { body.proxy_kind = "custom"; body.proxy_url = v.proxy; }
     else if (v.country) { body.proxy_kind = "nodemaven"; body.country = v.country.toLowerCase(); }
-    if (v.city && !v.proxy) Object.assign(body, { region: v.region || "", city: v.city });
+    const placed = v.region || v.city;
+    if (placed && !v.proxy) Object.assign(body, { region: v.region || "", city: v.city || "" });
     const notes = [];
     let skip = false;
     if (!v.name) { notes.push("No name"); skip = true; }
     else if (names.has(v.name)) { notes.push("This name is taken"); skip = true; }
     names.add(v.name);
     if (v.proxy && v.exit_os) notes.push("exit_os works with NodeMaven only, left out");
-    if (v.city && !v.proxy && !(v.country && v.region)) { notes.push("A city needs its country and region"); skip = true; }
-    if (v.city && v.proxy) notes.push("city works with NodeMaven only, left out");
+    if (placed && !v.proxy && !(v.country && v.region)) { notes.push(v.city ? "A city needs its country and region" : "A region needs its country"); skip = true; }
+    if (placed && v.proxy) notes.push(`${v.city ? "city" : "region"} works with NodeMaven only, left out`);
     if (v.proxy && !v.proxy.includes("{session}")) {
       if (proxies.has(v.proxy)) notes.push(`Same proxy as ${proxies.get(v.proxy)}`);
       else proxies.set(v.proxy, v.name);

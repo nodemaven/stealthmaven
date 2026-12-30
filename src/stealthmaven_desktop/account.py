@@ -6,6 +6,7 @@ Answers carry passwords, so no error repeats any part of one.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import re
@@ -68,7 +69,8 @@ def _get(url: str, key: str) -> Any:
                 "present one from Profile in the dashboard"
             ) from None
         raise Unreachable(exc.code) from None
-    except (OSError, ValueError):  # no connection, a timeout, a page instead of data
+    except (OSError, ValueError, http.client.HTTPException):
+        # No connection, a timeout, a page instead of data, half an answer.
         raise Unreachable from None
 
 
@@ -119,15 +121,16 @@ def cities(key: str, country: str) -> list[dict]:
     return sorted(found.values(), key=lambda c: (c["name"].casefold(), c["region_name"]))
 
 
-def static_ips(key: str) -> list[dict]:
-    """The IPs of the account's present orders of static proxies, without their logins."""
+def static_ips(key: str) -> dict:
+    """The IPs of the account's present orders of static proxies, without their logins, and
+    how many orders could not be read."""
     orders: list[dict] = []
     for page in range(1, MOST_ORDERS // ORDERS_PAGE + 1):
         try:
             found = _get(f"{ISP}?page={page}&page_size={ORDERS_PAGE}", key)
         except Unreachable as exc:
             if exc.status == 400:  # how an account without static proxies is answered
-                return []
+                return {"ips": [], "unread": 0}
             raise
         rows = _rows(found, "payload", "orders")
         orders += rows
@@ -135,8 +138,12 @@ def static_ips(key: str) -> list[dict]:
             break
     active = [o for o in orders if o.get("status") == "active" and o.get("order_id")]
     with ThreadPoolExecutor(4) as pool:
-        of_each = pool.map(lambda o: _order(key, str(o["order_id"])), active)
-        return [
+        of_each = list(pool.map(lambda o: _try_order(key, str(o["order_id"])), active))
+    if active and of_each.count(None) == len(active):
+        raise Unreachable
+    return {
+        "unread": of_each.count(None),
+        "ips": [
             {
                 "order": str(order["order_id"]),
                 "id": proxy_id,
@@ -148,8 +155,9 @@ def static_ips(key: str) -> list[dict]:
                 "expires": str(order.get("provider_expiry_at") or ""),
             }
             for order, ips in zip(active, of_each, strict=True)
-            for proxy_id, proxy in ips.items()
-        ]
+            for proxy_id, proxy in (ips or {}).items()
+        ],
+    }
 
 
 def static_url(key: str, order: str, proxy_id: str) -> str:
@@ -166,9 +174,22 @@ def _protocol(order: dict) -> str:
     return "socks5" if str(order.get("protocol", "")).lower().startswith("socks") else "http"
 
 
+def _try_order(key: str, order: str) -> dict[str, dict] | None:
+    """The same, and None for an order that cannot be read now: the others still can."""
+    try:
+        return _order(key, order)
+    except Unreachable:
+        return None
+
+
 def _order(key: str, order: str) -> dict[str, dict]:
-    """An order's IPs that work now, by their ids."""
-    found = _get(ISP + quote(order, safe=""), key)
+    """An order's IPs that work now, by their ids. None for an order that is gone."""
+    try:
+        found = _get(ISP + quote(order, safe=""), key)
+    except Unreachable as exc:
+        if exc.status in (400, 404):
+            return {}
+        raise
     payload = found.get("payload") if isinstance(found, dict) else None
     ips = payload.get("ips") if isinstance(payload, dict) else None
     if not isinstance(ips, dict):

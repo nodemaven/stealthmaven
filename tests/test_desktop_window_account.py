@@ -32,6 +32,7 @@ def said(monkeypatch):
         "us": [place("Chicago", "Illinois", many=True), place("New York City", "New York")],
         "de": [place("Berlin", "Land Berlin")],
         "static": [],
+        "unread": 0,
         "wait": 0,
     }
 
@@ -44,7 +45,8 @@ def said(monkeypatch):
     monkeypatch.delenv("NODEMAVEN_APIKEY", raising=False)
     monkeypatch.setattr(account, "me", lambda key: answer("me"))
     monkeypatch.setattr(account, "cities", lambda key, country: answer(country))
-    monkeypatch.setattr(account, "static_ips", lambda key: answer("static"))
+    ips = lambda key: {"ips": answer("static"), "unread": said["unread"]}  # noqa: E731
+    monkeypatch.setattr(account, "static_ips", ips)
     url = f"http://user:{SECRET}@192.0.2.7:8000"
     monkeypatch.setattr(account, "static_url", lambda key, order, proxy_id: url)
     return said
@@ -245,5 +247,113 @@ def test_the_new_screens_are_readable_and_fit(keyed, said, window, width, scheme
     for view in ("Proxies", "Settings"):
         page.get_by_role("button", name=view).click()
         page.locator("h1", has_text=view).wait_for()
+        if view == "Proxies":
+            page.get_by_text("A town with a long name").wait_for()
         assert page.evaluate("document.body.scrollWidth <= innerWidth"), view
         assert page.evaluate(CONTRAST) == [], view
+
+
+def test_an_empty_field_does_not_forget_the_key(keyed, window):  # noqa: F811
+    keyed.add("a")
+    page = window()
+    page.locator("nav .traffic", has_text="3.2 GB left").wait_for()
+    page.get_by_role("button", name="Settings").click()
+    page.get_by_role("button", name="Save the key").click()
+    page.get_by_text("Paste the key first").wait_for()
+    assert keyed.secrets.get(NODEMAVEN_APIKEY) == KEY
+
+
+def test_forgetting_the_key_with_another_in_the_environment(keyed, monkeypatch, window):  # noqa: F811
+    monkeypatch.setenv("NODEMAVEN_APIKEY", "key-from-outside")
+    keyed.add("a")
+    page = window()
+    page.get_by_role("button", name="Settings").click()
+    page.get_by_role("button", name="Forget the key").click()
+    page.get_by_text("NODEMAVEN_APIKEY on this computer still has a key").wait_for()
+
+
+def test_a_late_answer_does_not_bring_a_forgotten_key_back(keyed, said, window):  # noqa: F811
+    keyed.add("a")
+    page = window()
+    page.locator("nav .traffic", has_text="3.2 GB left").wait_for()
+    keyed.agent._answers.clear()
+    said["wait"] = 2
+    with page.expect_response(lambda r: r.url.endswith("/api/v1/account")):
+        page.get_by_role("button", name="Proxies").click()
+        page.get_by_role("button", name="Settings").click()
+        page.get_by_role("button", name="Forget the key").click()
+        page.get_by_text("The key is forgotten").wait_for()
+    page.wait_for_timeout(300)
+    assert page.locator(".traffic").count() == 0
+    assert page.get_by_role("button", name="Forget the key").count() == 0
+
+
+def test_a_saved_key_is_known_before_the_dashboard_answers(keyed, said, window):  # noqa: F811
+    said["wait"] = 3
+    keyed.add("a")
+    page = window()
+    page.get_by_role("button", name="Proxies").click()
+    page.locator("nav .traffic", has_text="Asking NodeMaven").wait_for()
+    assert page.get_by_role("button", name="Add the key").count() == 0
+    page.get_by_role("button", name="Settings").click()
+    page.get_by_text("A key is saved").wait_for()
+
+
+def test_going_through_the_countries_does_not_hold_the_window_up(keyed, said, window):  # noqa: F811
+    keyed.add("a")
+    page = window()
+    page.locator("nav .traffic", has_text="3.2 GB left").wait_for()
+    asked = []
+    page.on("request", lambda r: "/cities" in r.url and asked.append(r.url))
+    said["wait"] = 2
+    new_profile(page)
+    page.get_by_label("Country").focus()
+    for _ in range(12):
+        page.keyboard.press("ArrowDown")
+    page.wait_for_timeout(400)
+    assert len(asked) <= 1
+    page.get_by_role("button", name="Only create").click()
+    row(page, "Shop").wait_for(timeout=1500)
+
+
+def test_a_region_alone_is_seen_and_can_be_taken_off(keyed, window):  # noqa: F811
+    p = keyed.add("a", country="us", region="new_york")
+    page = window()
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.locator("#side").get_by_text("Any city in New York").wait_for()
+    page.get_by_role("button", name="Edit").first.click()
+    page.locator("option", has_text="Chicago, Illinois").wait_for(state="attached")
+    assert page.get_by_label("City").input_value() == "new_york/"
+    page.get_by_label("City").select_option(label="Any city")
+    page.get_by_role("button", name="Save").first.click()
+    row(page, "a").wait_for()
+    assert keyed.store.get(p.id).place == {"country": "us"}
+
+
+def test_orders_that_could_not_be_read_are_told(keyed, said, window):  # noqa: F811
+    said["unread"] = 1
+    said["static"] = [static(7)]
+    keyed.add("a")
+    page = window()
+    page.get_by_role("button", name="Proxies").click()
+    page.get_by_text("1 order could not be read").wait_for()
+    page.locator("tr", has_text="192.0.2.7").wait_for()
+
+
+def test_places_in_a_file_of_profiles(keyed, window):  # noqa: F811
+    page = window()
+    rows = [
+        "name,country,region,city,proxy",
+        "a,us,Ohio,,",
+        "b,us,New York,New York City,",
+        "c,,Ohio,,",
+        "d,us,,Akron,",
+        "e,,Ohio,,http://proxy.example:1",
+    ]
+    read = page.evaluate(
+        """async (text) => (await import("./lib.js")).readProfiles(text, [])""", "\n".join(rows)
+    )
+    assert [r["skip"] for r in read] == [False, False, True, True, False]
+    assert read[0]["body"]["region"] == "Ohio" and read[1]["body"]["city"] == "New York City"
+    assert "needs its country" in read[2]["notes"][0] and "region" in read[3]["notes"][0]
+    assert "left out" in read[4]["notes"][0] and "region" not in read[4]["body"]
