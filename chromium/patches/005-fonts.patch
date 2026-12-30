@@ -139,7 +139,17 @@ Show pages only the fonts Windows comes with when there is a persona.
        bool success = fonts_seen.emplace(*postscript_name).second;
 --- a/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
 +++ b/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
-@@ -40,6 +40,7 @@
+@@ -33,13 +33,17 @@
+ 
+ #include <unicode/uscript.h>
+ 
++#include <array>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
  #include "base/debug/alias.h"
  #include "base/feature_list.h"
  #include "base/metrics/histogram_functions.h"
@@ -147,17 +157,90 @@ Show pages only the fonts Windows comes with when there is a persona.
  #include "base/trace_event/trace_event.h"
  #include "skia/ext/font_utils.h"
  #include "third_party/blink/public/platform/web_font_prewarmer.h"
-@@ -481,6 +482,17 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+@@ -403,6 +407,45 @@ static bool TypefacesHasStretchSuffix(const AtomicString& family,
+   return false;
+ }
+ 
++static bool PersonaShowsTypeface(const SkTypeface& typeface) {
++  SkString postscript_name;
++  typeface.getPostScriptName(&postscript_name);
++  return base::PersonaShowsFont(
++      std::string_view(postscript_name.c_str(), postscript_name.size()));
++}
++
++// The face closest to `wanted` that a page may see in the family of `hidden`:
++// what a computer without the hidden faces would have picked. Arial Narrow is
++// a face of Arial, so without it Arial itself stands in for it. Null when the
++// family has no such face.
++static sk_sp<SkTypeface> ClosestShownFace(const SkTypeface& hidden,
++                                          SkFontStyle wanted) {
++  SkString family;
++  hidden.getFamilyName(&family);
++  sk_sp<SkFontStyleSet> faces =
++      skia::DefaultFontMgr()->matchFamily(family.c_str());
++  sk_sp<SkTypeface> closest;
++  std::array<int, 3> least = {};
++  for (int i = 0; faces && i < faces->count(); ++i) {
++    SkFontStyle style;
++    faces->getStyle(i, &style, nullptr);
++    const std::array<int, 3> distance = {
++        std::abs(style.width() - wanted.width()),
++        std::abs(style.weight() - wanted.weight()),
++        style.slant() == wanted.slant() ? 0 : 1};
++    if (closest && distance >= least) {
++      continue;
++    }
++    // Not createTypeface(i): that can be a slant or weight Windows makes up.
++    sk_sp<SkTypeface> face = faces->matchStyle(style);
++    if (face && PersonaShowsTypeface(*face)) {
++      closest = std::move(face);
++      least = distance;
++    }
++  }
++  return closest;
++}
++
+ const FontPlatformData* FontCache::CreateFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+@@ -412,6 +455,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+ 
+   DCHECK_EQ(creation_params.CreationType(), FontFaceCreationType::kFamily);
+   sk_sp<SkTypeface> typeface;
++  SkFontStyle wanted = font_description.SkiaFontStyle();
+ 
+   std::string name;
+ 
+@@ -457,6 +501,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+         FontFaceCreationParams adjusted_params(adjusted_name);
+         FontDescription adjusted_font_description = font_description;
+         adjusted_font_description.SetWeight(variant_weight);
++        wanted = adjusted_font_description.SkiaFontStyle();
+         typeface =
+             CreateTypeface(adjusted_font_description, adjusted_params, name);
+         if (!typeface ||
+@@ -469,6 +514,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+         FontFaceCreationParams adjusted_params(adjusted_name);
+         FontDescription adjusted_font_description = font_description;
+         adjusted_font_description.SetStretch(variant_stretch);
++        wanted = adjusted_font_description.SkiaFontStyle();
+         typeface =
+             CreateTypeface(adjusted_font_description, adjusted_params, name);
+         if (!typeface ||
+@@ -481,6 +527,20 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
      }
    }
  
 +  // The last resort is for the browser to have some font at all, not for a page
 +  // to ask for one.
-+  if (alternate_font_name != AlternateFontName::kLastResort) {
-+    SkString postscript_name;
-+    typeface->getPostScriptName(&postscript_name);
-+    if (!base::PersonaShowsFont(std::string_view(postscript_name.c_str(),
-+                                                 postscript_name.size()))) {
++  if (alternate_font_name != AlternateFontName::kLastResort &&
++      !PersonaShowsTypeface(*typeface)) {
++    // local() names one face and not a family.
++    if (alternate_font_name == AlternateFontName::kLocalUniqueFace) {
++      return nullptr;
++    }
++    typeface = ClosestShownFace(*typeface, wanted);
++    if (!typeface) {
 +      return nullptr;
 +    }
 +  }
