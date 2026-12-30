@@ -587,7 +587,9 @@ function daysFrom(day, days) {
 const NOTICED = ["site", "engine", "proxy_kind", "proxy_url", "country", "exit_os", "timezone", "locale"];
 
 /** What a site could see change, the newest first: {at, text}. An opening counts when it
- * differs from the one before it, and a start that did not open does not count. */
+ * differs from the one before it, and a start that did not open does not count. Imported
+ * cookies and a copy gone back to are another session to the site, and an IP shared by
+ * permission is two accounts in one place. */
 function changesIn({ events, before }) {
   const rows = [];
   let last = before;
@@ -1303,15 +1305,19 @@ const first = () => [
 
 const COPY_WHEN = [["close", "Every time a profile closes"], ["day", "Once a day"], ["never", "Never"]];
 
-async function loadCopying(when) {
+let copyingAsked = Promise.resolve(); // one request after another: the last choice is the one that stays
+
+function loadCopying(when) {
   const mine = (copying = copying || {});
-  try {
-    Object.assign(mine, { error: "" }, await (when ? api("POST", "settings/copies", { when }) : api("GET", "settings/copies")));
-    if (when) toast("Saved");
-  } catch (e) {
-    mine.error = e.message;
-  }
-  if (copying === mine && view === "settings") draw();
+  const asked = (copyingAsked = copyingAsked.then(async () => {
+    try {
+      Object.assign(mine, { error: "" }, await (when ? api("POST", "settings/copies", { when }) : api("GET", "settings/copies")));
+      if (when && asked === copyingAsked) toast("Saved");
+    } catch (e) {
+      mine.error = e.message;
+    }
+    if (copying === mine && asked === copyingAsked && view === "settings") draw();
+  }));
 }
 
 function copiesPanel() {

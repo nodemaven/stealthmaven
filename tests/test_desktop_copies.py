@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from stealthmaven_desktop import copies
+from stealthmaven_desktop import copies, history
 from stealthmaven_desktop.api import Agent, ApiError
 from stealthmaven_desktop.keystore import MemoryBackend, Secrets
 from stealthmaven_desktop.runner import Runner, born
@@ -46,6 +46,7 @@ def browse(folder, cookies="old", exit_type="Normal"):
         "Default/Cache/data_1": "cache",
         "Default/IndexedDB/site/Cache/1": "of the site",
         "ShaderCache/index": "cache",
+        "thumbnails/1.png": "cache",
         "BrowserMetrics-spare.pma": "report",
         "lockfile": "",
     }.items():
@@ -391,6 +392,43 @@ def test_what_came_before_a_ban_is_compared_with_the_opening_before(agent, one):
     for wrong in ({"from": "1"}, {"to": "1"}, {"from": "x", "to": "1"}):
         with pytest.raises(ApiError, match="^from and to: "):
             agent.history(one.id, wrong)
+
+
+def test_a_time_of_the_history_has_a_limit_and_both_its_ends(agent, one):
+    whole = {"from": "0", "to": str(history.SPAN)}
+    assert agent.history(one.id, whole) == {"events": [], "before": None}
+    with pytest.raises(ApiError, match="at most 31 days"):
+        agent.history(one.id, {**whole, "to": str(history.SPAN + 1)})
+
+
+def test_the_opening_before_is_found_without_reading_all_of_them(agent, one, monkeypatch):
+    row = (one.id, 1.0, "opened", None, '{"up": true}', 1.0)
+    with agent.store._db() as conn:
+        sql = "INSERT INTO events (profile, at, kind, net, data, written) VALUES (?,?,?,?,?,?)"
+        conn.executemany(sql, [row] * 1000)
+        read = []
+        loads = lambda text: read.append(1) or json.loads(text)  # noqa: E731
+        monkeypatch.setattr(history, "json", SimpleNamespace(loads=loads))
+        assert history.between(conn, one.id, 5, 6)["before"]["id"] == 1000
+    assert len(read) == 1
+
+
+def test_settings_saved_at_once_do_not_get_in_each_others_way(agent):
+    failed = []
+
+    def save(when):
+        try:
+            for _ in range(40):
+                agent.store.set_copies(when)
+        except OSError as exc:
+            failed.append(exc)
+
+    threads = [threading.Thread(target=save, args=(w,)) for w in copies.WHEN * 2]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert failed == [] and agent.store.settings()["copies"] in copies.WHEN
 
 
 def test_a_banned_account_is_named_as_one_on_a_shared_ip(agent):

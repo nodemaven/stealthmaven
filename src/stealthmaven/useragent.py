@@ -133,13 +133,15 @@ def cache_key(channel, executable_path) -> str:
 
 def running_version(context) -> str | None:
     """The version of the browser a context runs in: from its Browser object, or over
-    DevTools where a persistent context does not expose one."""
+    DevTools where a persistent context does not expose one. None without a page to ask
+    through: one opened for that would stay among the person's tabs."""
     browser = getattr(context, "browser", None)
     if browser is not None:
         return browser.version
     try:
-        page = context.pages[0] if context.pages else context.new_page()
-        product = context.new_cdp_session(page).send("Browser.getVersion")["product"]
+        if not context.pages:
+            return None
+        product = context.new_cdp_session(context.pages[0]).send("Browser.getVersion")["product"]
         return product.split("/", 1)[-1]
     except Exception:  # noqa: BLE001 - only a staleness hint; never fail a launch on it
         return None

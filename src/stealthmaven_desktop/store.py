@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -192,6 +193,7 @@ _SCHEMA = [
     *history.SCHEMA,
 ]
 _COLUMNS = {f.name for f in fields(Profile)}
+_SETTINGS = threading.Lock()  # one writer of the settings at a time
 
 
 class Store:
@@ -354,8 +356,9 @@ class Store:
         if when not in copies.WHEN:
             raise ValueError(f"when: one of {', '.join(copies.WHEN)}")
         ready = self.root / "settings.tmp"
-        ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
-        os.replace(ready, self.root / "settings.json")
+        with _SETTINGS:
+            ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
+            os.replace(ready, self.root / "settings.json")
 
     def history(self, profile_id: str, before: int | None = None) -> list[dict]:
         with self._db() as conn:
