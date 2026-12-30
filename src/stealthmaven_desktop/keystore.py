@@ -11,6 +11,7 @@ from typing import Protocol
 SERVICE = "stealthmaven-desktop"
 NODEMAVEN_LOGIN = "nodemaven-login"
 NODEMAVEN_PASSWORD = "nodemaven-password"
+NODEMAVEN_APIKEY = "nodemaven-apikey"
 
 
 def nodemaven_login(secrets: Secrets | None) -> tuple[str, str]:
@@ -24,6 +25,13 @@ def nodemaven_login(secrets: Secrets | None) -> tuple[str, str]:
         login = os.environ.get("NODEMAVEN_LOGIN", "")
         password = os.environ.get("NODEMAVEN_PASSWORD", "")
     return login.strip(), password.strip()
+
+
+def nodemaven_apikey(secrets: Secrets | None) -> str:
+    """The key of the NodeMaven dashboard: the keyring first, then NODEMAVEN_APIKEY from
+    the environment."""
+    saved = secrets.get(NODEMAVEN_APIKEY) if secrets else ""
+    return (saved or os.environ.get("NODEMAVEN_APIKEY", "")).strip()
 
 
 class Backend(Protocol):

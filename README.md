@@ -48,12 +48,19 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
 - **Browsers**: the bundled Chromium, the Google Chrome installed on the machine, or
   Firefox through Camoufox (`pip install "stealthmaven[camoufox]"`; not in the Windows
   folder). Extensions from the web store are not supported yet.
-- **Proxies**: NodeMaven by country, with a sticky session per profile; any HTTP proxy
+- **Proxies**: NodeMaven by country and city, with a sticky session per profile; any HTTP proxy
   with a login; SOCKS5 without a login, with a fixed timezone and language.
 - **Exit check**: where the profile's proxy exits and how fast, before you start it. A
   profile remembers the country of its first exit, and its browser does not open in another
   one. Until then a NodeMaven profile has to exit in the country you chose. The country
   only: the address and the city can change. A SOCKS5 exit is not checked.
+- **City**: with your NodeMaven dashboard key, choose a city for a profile. The IP is in it
+  or near it, as far as IP databases know, so the app shows where it is and does not stop
+  the profile for a neighbouring town. When the city has no free IP, the app says so.
+- **Your NodeMaven account**: with the same key, the traffic left, and the static IPs you
+  bought there with the day they are paid until and the profiles on each; make a profile on
+  one in two clicks. HTTP only: a browser cannot log in to a SOCKS5 proxy. The key stays in
+  the system keyring and goes to NodeMaven only.
 - **One IP, one account**: give a profile its site, and it does not open from an IP that
   another profile of that site was on in the last 30 days, because the site could connect
   the two. Ask the proxy for a new IP, or let the two share it. Hosts of one domain, such
@@ -85,7 +92,7 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   country.
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
   anything is created, with a `name` column and any of `site`, `folder`, `tags`, `country`,
-  `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
+  `region` and `city` (codes, as in `new_york` and `new_york_city`), `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
   `timezone`, `locale`, `notes`. When another profile is known to have
   the same cookies, you are asked first: a site could take the two for one browser. To tell,
   the app keeps fingerprints (SHA-256) of a profile's cookies while its browser is open, up
@@ -138,13 +145,16 @@ call("POST", f"profiles/{profile['id']}/stop")
 | Call | What it does |
 |---|---|
 | `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, `exit`, where it goes out or last did (`ip`, `country`, `city`, `at`, `net`: what a site takes for one connection, `site`: its domain), or null, and `search` while an exit is being looked for |
-| `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data. `banned` is the day of a ban, as in `2026-01-31` |
+| `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data. `city` needs its `region`, and both a `country`; another country alone drops them. `banned` is the day of a ban, as in `2026-01-31` |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
 | `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running`, `saving` (the browser has closed and is being copied) |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}`. `409` with `same` when another profile has these cookies; `"anyway": true` queues them all the same |
 | `POST /api/v1/profiles/<id>/export-cookies` | save the cookies of an open profile as a file in Downloads: `file` with its folder, `count` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
+| `GET /api/v1/account` | `key`: whether a dashboard key is saved; `left`: the traffic in bytes, as of `at`; `frozen`; `same`: whether the key is of the saved proxy login; `error` |
+| `GET /api/v1/cities?country=us` | the cities to choose from: `city` and `region` as a profile takes them, their names, and `many` where there are many IPs |
+| `GET /api/v1/static-ips` | the account's static IPs, without their passwords, each with its `profiles`. A new profile gets one with `"static_ip": "<order>/<id>"` |
 | `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
 | `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970, and `before`: the last opening before that |
 | `GET`, `POST /api/v1/profiles/<id>/copies` | the copies of its browser data; with `{"copy": "<id>"}`, go back to that one |

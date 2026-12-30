@@ -166,11 +166,15 @@ def pick_source(
     proxy: str | None = None,
     country: str | None = None,
     session_tag: str = NODEMAVEN_SESSION_TAG,
+    region: str | None = None,
+    city: str | None = None,
 ) -> ProxySource | None:
     """The proxy a browser uses: an explicit URL, then STEALTHMAVEN_PROXY, then a
     NodeMaven login from the environment. None means the machine's own address.
     `session_tag` starts NodeMaven session ids; other providers ignore it."""
     check_session_tag(session_tag)
+    if (region and not country) or (city and not region):
+        raise ValueError("a region needs its country, and a city its region and country")
     url = proxy or os.environ.get("STEALTHMAVEN_PROXY")
     if url:
         if country:
@@ -181,7 +185,8 @@ def pick_source(
         return ProxyTemplate(url)
     if os.environ.get("NODEMAVEN_LOGIN") or os.environ.get("NODEMAVEN_PASSWORD"):
         # refuses when only one of the two is set
-        return NodeMavenSource(country=country, session_tag=session_tag)
+        place = {k: v for k, v in (("region", region), ("city", city)) if v}
+        return NodeMavenSource(country=country, session_tag=session_tag, **place)
     if country:
         raise RuntimeError(
             "country needs a proxy: set NODEMAVEN_LOGIN and NODEMAVEN_PASSWORD, or pass a proxy URL"

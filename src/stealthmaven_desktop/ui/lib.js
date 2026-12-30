@@ -91,6 +91,9 @@ export function country(code) {
   }
 }
 
+/** A city or region by the proxy's code for it: new_york_city is New York City. */
+export const placeName = (code) => code.replace(/_/g, " ").replace(/(^|[ (])(\p{L})/gu, (m) => m.toUpperCase());
+
 export const COUNTRIES = CODES.map((c) => [c, country(c)]).sort((a, b) =>
   a[1].localeCompare(b[1])
 );
@@ -218,7 +221,7 @@ export function problem(p, loginSaved) {
     };
   }
   if (s.reason === "failed") {
-    if (/\b(407|402)\b/.test(s.error)) return proxyProblem(p, s.error);
+    if (/\b(407|402|406)\b/.test(s.error)) return proxyProblem(p, s.error);
     return { at: null, text: "Did not start", why: s.error, fix: "retry" };
   }
   return null;
@@ -233,11 +236,15 @@ function proxyProblem(p, error) {
   if (/\b402\b/.test(error)) {
     return { at: 0, text: "No traffic left on the proxy", why: error, fix: "check" };
   }
+  if (/\b406\b/.test(error) && !mine) {
+    const place = p.city ? placeName(p.city) : p.region ? placeName(p.region) : country(p.country);
+    return { at: 0, text: `No IP in ${place} now`, why: "Choose another place, or try again later.", fix: "edit" };
+  }
   return { at: 0, text: "Proxy does not answer", why: error, fix: "check", other: canChangeIp(p) ? "ip" : null };
 }
 
 // A profile list: a header row with any of name, site, folder, tags, country, exit_os,
-// proxy, engine, timezone, locale, notes. Excel separates columns with ";" in many countries: the header
+// region, city, proxy, engine, timezone, locale, notes. Excel separates columns with ";" in many countries: the header
 // tells. Tags are separated by ";" inside a cell.
 export function parseCsv(text) {
   text = text.replace(/^\ufeff/, "");
@@ -283,12 +290,15 @@ export function readProfiles(text, existing) {
     if (v.exit_os && !v.proxy) body.exit_os = v.exit_os.toLowerCase();
     if (v.proxy) { body.proxy_kind = "custom"; body.proxy_url = v.proxy; }
     else if (v.country) { body.proxy_kind = "nodemaven"; body.country = v.country.toLowerCase(); }
+    if (v.city && !v.proxy) Object.assign(body, { region: v.region || "", city: v.city });
     const notes = [];
     let skip = false;
     if (!v.name) { notes.push("No name"); skip = true; }
     else if (names.has(v.name)) { notes.push("This name is taken"); skip = true; }
     names.add(v.name);
     if (v.proxy && v.exit_os) notes.push("exit_os works with NodeMaven only, left out");
+    if (v.city && !v.proxy && !(v.country && v.region)) { notes.push("A city needs its country and region"); skip = true; }
+    if (v.city && v.proxy) notes.push("city works with NodeMaven only, left out");
     if (v.proxy && !v.proxy.includes("{session}")) {
       if (proxies.has(v.proxy)) notes.push(`Same proxy as ${proxies.get(v.proxy)}`);
       else proxies.set(v.proxy, v.name);

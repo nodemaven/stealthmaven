@@ -88,7 +88,7 @@ def search(
                 ended += 1
                 if result["ok"]:
                     return session, result
-                if any(code in result.get("error", "") for code in (" 407", " 402")):
+                if any(code in result.get("error", "") for code in (" 407", " 402", " 406")):
                     raise NotFound(result["error"])  # so would every other session
                 if result.get("os"):
                     seen[result["os"]] += 1

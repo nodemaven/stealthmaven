@@ -256,6 +256,8 @@ def launch(
     *,
     proxy: str | None = None,
     country: str | None = None,
+    region: str | None = None,
+    city: str | None = None,
     profile: str | None = None,
     timezone: str | None = None,
     locale: str | None = None,
@@ -278,6 +280,8 @@ def launch(
         it, STEALTHMAVEN_PROXY, then NODEMAVEN_LOGIN / NODEMAVEN_PASSWORD; with
         none of them, the machine's own address.
     country: NodeMaven only; another provider takes its country in the URL.
+    region, city: NodeMaven only, by its codes, such as "new_york" and "new_york_city". A
+        city needs its region, and a region its country. The exit is in or near the city.
     profile: keep the browser's profile under this name; without it the profile
         is temporary and removed on close.
     timezone, locale: override what the exit says.
@@ -311,7 +315,7 @@ def launch(
     """
     extra = _check_engine(engine, channel, args)
     size, port, extra = _chromium_options(engine, screen, headless, cdp_port, extra)
-    source = pick_source(proxy, country, session_tag)
+    source = pick_source(proxy, country, session_tag, region, city)
     if source is None:
         warnings.warn(DIRECT_WARNING, NoProxyWarning, stacklevel=2)
     temp_dir = None
@@ -320,7 +324,7 @@ def launch(
         session_id, user_data = prof.session_id, str(prof.user_data)
         if source is not None and prof.session_tag != session_tag:
             # The tag is part of the gateway username: the profile's own keeps its exit.
-            source = pick_source(proxy, country, prof.session_tag)
+            source = pick_source(proxy, country, prof.session_tag, region, city)
     else:
         session_id = new_session_id()
         temp_dir = user_data = tempfile.mkdtemp(prefix="stealthmaven-")

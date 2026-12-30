@@ -39,6 +39,9 @@ with launch(country="de") as browser:
     print(browser.identity.timezone, browser.identity.languages)
 ```
 
+`region=` and `city=` narrow it down, by NodeMaven's codes: `launch(country="us",
+region="new_york", city="new_york_city")`. The exit is in the city or near it.
+
 Any other provider takes a proxy URL with `{session}` where its session id goes,
 as `proxy=` or in `STEALTHMAVEN_PROXY`:
 

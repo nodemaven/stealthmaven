@@ -48,8 +48,7 @@ def upstream(
     if not other:
         session_id, tag = session(store, profile)
         other = tag + session_id
-    params = {"country": profile.country} if profile.country else {}
-    return Proxy(login=login, password=password, **params).session(other).playwright()
+    return Proxy(login=login, password=password, **profile.place).session(other).playwright()
 
 
 def check(

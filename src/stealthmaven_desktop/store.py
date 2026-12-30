@@ -28,6 +28,8 @@ PROXY_KINDS = ("nodemaven", "custom", "none")
 NOT_A_DAY = "banned: a day that has come, as in 2026-01-31, or empty"
 _NAME = re.compile(r"^\S(.{0,98}\S)?$")
 _COUNTRY = re.compile(r"^[a-z]{2}$")
+#: The gateway's own codes, such as new_york_city. A hyphen would end the value there.
+_PLACE = re.compile(r"^[^\s:@-]{1,100}$")
 
 
 def home() -> Path:
@@ -55,6 +57,10 @@ class Profile:
     proxy_kind: str = "nodemaven"
     #: NodeMaven: two-letter country.
     country: str = ""
+    #: NodeMaven: a city and its region there, by the gateway's codes. Asked for and not
+    #: insisted on: where an IP is, down to the city, is known only roughly.
+    region: str = ""
+    city: str = ""
     #: NodeMaven: the system of the exit device, a key of `exitos.NAMES`, '' for any.
     exit_os: str = ""
     #: Custom proxy as scheme://user@host:port; its password is in the keyring.
@@ -84,6 +90,7 @@ class Profile:
             raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
         if self.country and not _COUNTRY.match(self.country):
             raise ValueError("country: two lowercase letters, such as us")
+        self._check_place()
         if self.exit_os and self.exit_os not in exitos.NAMES:
             raise ValueError(f"exit system: one of {', '.join(exitos.NAMES)}, or empty")
         if self.banned:
@@ -91,6 +98,20 @@ class Profile:
         # Whatever the kind: the URL is saved with the profile either way.
         if self.proxy_url or self.proxy_kind == "custom":
             self._check_custom_proxy()
+
+    def _check_place(self) -> None:
+        self.region, self.city = (
+            re.sub(r"\s+", "_", v.strip()).lower() for v in (self.region, self.city)
+        )
+        for name, value, needs in (
+            ("region", self.region, self.country),
+            ("city", self.city, self.region),
+        ):
+            if value and not _PLACE.match(value):
+                raise ValueError(f"{name}: a code from the list of cities, such as new_york")
+            if value and not needs:
+                other = "country" if name == "region" else "region"
+                raise ValueError(f"{name}: needs its {other} too")
 
     def _check_banned(self) -> None:
         try:
@@ -122,6 +143,12 @@ class Profile:
         """Where the exit has to be: the country the account was opened from, or before
         that the one asked of the proxy. '' for any."""
         return self.pinned_country or (self.country if self.proxy_kind == "nodemaven" else "")
+
+    @property
+    def place(self) -> dict[str, str]:
+        """What is asked of the NodeMaven gateway about where the exit is."""
+        asked = {k: getattr(self, k) for k in ("country", "region", "city")}
+        return {k: v for k, v in asked.items() if v and self.proxy_kind == "nodemaven"}
 
     @property
     def wanted_os(self) -> str:
