@@ -180,7 +180,8 @@ export const presentIp = (p) => (p.status.reason === "shared" ? p.status.ip : se
 
 /**
  * What stands between the person and a safe start, or null. `at` is the failed check: 0 the
- * proxy, 1 the location, 2 the system, 3 that the IP is its own, null none. `other` is a
+ * proxy, 1 the location, 2 the system, 3 that the IP is its own, 4 what the browser says of
+ * itself, null none. With 4 the profile may start all the same. `other` is a
  * second way out. `fix` names what helps: "ip" another IP, "keep" accept the country,
  * "login" the NodeMaven login, "edit" the profile, "check" ask again, "retry" start again.
  */
@@ -226,11 +227,32 @@ export function problem(p, loginSaved) {
       fix: canChangeIp(p) ? "ip" : "edit",
     };
   }
+  if (p.timezone && check && check.ok && sameClock(p.timezone, check.timezone) === false) {
+    return {
+      at: 4,
+      text: "The time zone does not fit the IP",
+      why: `The time zone set by hand is ${p.timezone}, but the IP is in ${check.timezone}. A site sees both.`,
+      fix: "edit",
+    };
+  }
   if (s.reason === "failed") {
     if (/\b(407|402|406)\b/.test(s.error)) return proxyProblem(p, s.error);
     return { at: null, text: "Did not start", why: s.error, fix: "retry" };
   }
   return null;
+}
+
+/** Whether two time zones show one time, in winter and in summer. Null when one is unknown. */
+export function sameClock(one, other) {
+  const shown = (zone) => [0, 6].map((month) =>
+    new Intl.DateTimeFormat("en", { timeZone: zone, timeZoneName: "longOffset" })
+      .formatToParts(new Date(new Date().getFullYear(), month, 15))
+      .find((part) => part.type === "timeZoneName").value).join();
+  try {
+    return one && other ? shown(one) === shown(other) : null;
+  } catch {
+    return null;
+  }
 }
 
 function proxyProblem(p, error) {

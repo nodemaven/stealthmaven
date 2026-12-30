@@ -120,8 +120,8 @@ const isStopped = (p) => p.status.state === "stopped" && !busy.has(p.id) && !p.s
 const isKnown = (p) => freshCheck(p)?.ok === true && (!wantedOs(p) || !!freshCheck(p).os);
 /** Whether something stands in the way of an account that is still in use. */
 const needsYou = (p) => !p.banned && wrongWith(p) !== null;
-const canStart = (p) => isStopped(p) && !p.banned && !wrongWith(p);
-const isReady = (p) => canStart(p) && isKnown(p);
+const canStart = (p) => isStopped(p) && !p.banned && (!wrongWith(p) || wrongWith(p).at === 4);
+const isReady = (p) => canStart(p) && fingerprintMark(p, wrongWith(p)) !== "bad" && isKnown(p);
 const isUnchecked = (p) => canStart(p) && !isKnown(p) && !isSocks(p);
 const KINDS = {
   all: ["All", () => true],
@@ -133,8 +133,8 @@ const KINDS = {
 
 /**
  * The checks as good, bad or unknown: proxy, location, the system where one is asked for,
- * and for an account of a site that no other one there has its IP. Null for a check the
- * profile has not. Good only for what was really checked.
+ * what the browser says of itself, and for an account of a site that no other one there has
+ * its IP. Null for a check the profile has not. Good only for what was really checked.
  */
 function marks(p) {
   const running = p.status.state === "running";
@@ -146,8 +146,11 @@ function marks(p) {
   const same = seen(p) && p.check?.os === wantedOs(p);
   const system = at === 2 ? "bad" : same ? "good" : "unknown";
   const own = at === 3 || (running && p.shared && !p.shared.kept) ? "bad" : seen(p)?.ip && !p.shared ? "good" : "unknown";
-  return [...two, wantedOs(p) ? system : null, p.site ? own : null];
+  return [...two, wantedOs(p) ? system : null, fingerprintMark(p, wrong), p.site ? own : null];
 }
+
+const fingerprintMark = (p, wrong) =>
+  (wrong && wrong.at === 4) || p.fingerprint?.clashes.length ? "bad" : p.fingerprint ? "good" : "unknown";
 
 const chain = (p) =>
   p.proxy_kind === "none" || p.banned
@@ -168,6 +171,7 @@ function state(p) {
   if (banned) return banned;
   const wrong = wrongWith(p);
   if (wrong) return say(wrong.text, "bad");
+  if (p.fingerprint?.clashes.length) return say("What its browser says does not agree", "bad");
   if (p.proxy_kind === "none") return say("No proxy: sites see this computer's IP", "wait");
   if (isSocks(p)) return say("SOCKS5: not checked before a start", "wait");
   if (isReady(p)) return say("Ready");
@@ -438,7 +442,7 @@ function side(p) {
   else {
     buttons.push(button(fixName(p, wrong), fix(p, wrong), { class: "main", "data-k": `side:${p.id}` }));
     // Safe: a start asks the proxy itself, and opens nothing without its answer.
-    if (wrong.at === 0) buttons.push(button("Start", () => start(p), { "data-k": "try" }));
+    if (wrong.at === 0 || wrong.at === 4) buttons.push(button("Start", () => start(p), { "data-k": "try" }));
     if (wrong.at === 1 && wrong.fix === "ip") buttons.push(button(`Keep ${country(wrong.to)}`, () => askKeep(p, wrong)));
     if (wrong.at === 2) buttons.push(button("Allow any system", () => askAnySystem(p)));
     if (wrong.at === 3) buttons.push(button("Share this IP", () => askShare(p)));
@@ -664,20 +668,33 @@ const alert = (title, text, role) => el("div", { class: "alert", role }, el("b",
 
 const SAME = "Graphics, fonts and hardware are this computer's own, the same in every profile.";
 
+/** What was seen of the browser, in words. Agreement is said only of what was looked at. */
+function fingerprintText(p, wrong) {
+  const look = p.fingerprint;
+  if (wrong && wrong.at === 4) return `${wrong.text}. ${wrong.why}`;
+  if (!look) return `${isSocks(p) ? "Cannot be checked with a SOCKS5 proxy" : p.status.state === "running" ? "Could not be checked" : "Checked each time the browser opens"}. ${SAME}`;
+  const when = p.status.state === "running" ? "" : ` Seen at the last opening: ${ago(look.at)}.`;
+  if (look.clashes.length) return `${look.clashes.map((c) => c.text).join(". ")}. A site can see that.${when}`;
+  return `What the browser says of itself agrees${look.place ? ", and its time fits the IP" : ". Its time could not be compared with the IP"}.${when} ${SAME}`;
+}
+
 function checks(p, wrong, at) {
+  const row = (mark, name, text) => el("li", { class: mark }, el("b", {}, mark === "bad" ? `${name}: fix this` : name), text);
+  const fingerprint = row(fingerprintMark(p, wrong), "Fingerprint", fingerprintText(p, wrong));
   if (p.proxy_kind === "none") {
-    return [wrong && wrong.at === 3 ? alert(wrong.text, wrong.why) : null, el("p", { class: "sub" }, `No proxy. Sites see this computer's own IP: fine for one account, not for several. ${SAME}`)];
+    return [wrong && wrong.at === 3 ? alert(wrong.text, wrong.why) : null,
+      el("p", { class: "sub" }, "No proxy. Sites see this computer's own IP: fine for one account, not for several."),
+      el("ol", { class: "route" }, fingerprint)];
   }
   const check = freshCheck(p);
   const running = p.status.state === "running";
   const later = isSocks(p) ? "A SOCKS5 proxy cannot be checked" : "Not checked yet";
-  const [proxy, place, system, own] = marks(p);
+  const [proxy, place, system, , own] = marks(p);
   const os = at && p.check?.os;
   const where = at && [at.city, country(at.country)].filter(Boolean).join(", ");
   const near = at && at.city && p.proxy_kind === "nodemaven" && p.city && !samePlace(p.city, at.city)
     ? ` You asked for ${placeName(p.city)}. Most often it is a town near it, or the city of the IP is not known exactly.` : "";
   const follows = p.timezone || p.locale ? "Time zone or language is set by hand" : "Time zone and language follow it";
-  const row = (mark, name, text) => el("li", { class: mark }, el("b", {}, mark === "bad" ? `${name}: fix this` : name), text);
   return [
     el("span", { class: "sub", style: "margin: -6px 0 10px" },
       isSocks(p) ? "Never checked: the browser opens with whatever IP the proxy gives" : running ? "Checked when it opened" : check ? `Checked: ${ago(check.at)}. Again at every start` : "Checked at every start"),
@@ -690,7 +707,7 @@ function checks(p, wrong, at) {
         ? row(system, "System at the exit", system === "bad" ? `${wrong.text}. ${wrong.why}`
           : os ? systemName(os) : at ? "Could not be read" : proxy === "bad" ? "Checked once the proxy answers" : later)
         : null,
-      row("unknown", "Fingerprint", SAME),
+      fingerprint,
       row(own || "unknown", "Not shared", own === "bad" ? `Same IP as ${p.shared.name}. ${p.site} could connect the two`
         : !own ? "Add a site to see whether another account there was opened from the same IP"
           : p.shared ? (p.shared.kept ? `Shares its IP with ${p.shared.name}, as you allowed` : `At the last check it had the same IP as ${p.shared.name}. Checked again at start`)

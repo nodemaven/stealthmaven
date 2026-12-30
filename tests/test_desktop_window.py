@@ -1291,3 +1291,65 @@ def test_cookies_are_exported_from_an_open_browser_only(app, window):
     page.locator("button:enabled", has_text="Export cookies").click()
     page.get_by_text("1 cookie saved: /saved/cookies of a.json.").wait_for()
     assert app.runner.calls == [("export", p.id)]
+
+
+def fingerprint_row(page):
+    return page.locator(".route li").filter(has_text="Fingerprint")
+
+
+def looked(app, p, *clashes, place=True):
+    found = [{"what": "hardware", "text": text} for text in clashes]
+    event = app.store.note(p.id, "opened")
+    app.store.mark(event, up=True, look={"at": time.time(), "clashes": found, "place": place})
+
+
+def test_a_fingerprint_is_called_fine_only_after_it_was_looked_at(app, window):
+    app.login()
+    p = app.add("a", country="us")
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    fingerprint_row(page).get_by_text("Checked each time the browser opens").wait_for()
+    assert fingerprint_row(page).get_attribute("class") == "unknown"
+    looked(app, p)
+    fingerprint_row(page).get_by_text("its time fits the IP").wait_for()
+    assert fingerprint_row(page).get_attribute("class") == "good"
+    assert "this computer's own" in fingerprint_row(page).inner_text()
+    assert row(page, "a").locator(".chain .good").count() == 1
+    looked(app, p, place=False)
+    fingerprint_row(page).get_by_text("could not be compared").wait_for()
+    looked(app, p, "The hardware is <b>not</b> the same")
+    fingerprint_row(page).get_by_text("The hardware is <b>not</b> the same").wait_for()
+    assert fingerprint_row(page).get_attribute("class") == "bad"
+    row(page, "a").get_by_text("What its browser says does not agree").wait_for()
+    assert page.get_by_role("button", name="Ready 0").count() == 1
+    assert row(page, "a").locator(".chain .bad").count() == 1
+
+
+def test_a_profile_without_a_proxy_shows_its_fingerprint_too(app, window):
+    p = app.add("a", proxy_kind="none")
+    looked(app, p, "The hardware is not the same")
+    page = window()
+    page.get_by_role("button", name="a", exact=True).click()
+    fingerprint_row(page).get_by_text("The hardware is not the same").wait_for()
+    row(page, "a").get_by_text("What its browser says does not agree").wait_for()
+
+
+@pytest.mark.parametrize(
+    "zone, fits",
+    [("Asia/Tokyo", False), ("America/Chicago", True), ("America/Winnipeg", True)],
+)
+def test_a_time_zone_set_by_hand_is_compared_before_a_start(app, window, zone, fits):
+    app.login()
+    p = app.add("a", country="us", timezone=zone)
+    found = {"ok": True, "country": "us", "timezone": "America/Chicago", "ip": "192.0.2.7"}
+    app.server.agent._checks[p.id] = {**found, "at": time.time()}
+    page = window()
+    if fits:
+        row(page, "a").get_by_text("Ready").wait_for()
+        return
+    row(page, "a").get_by_text("The time zone does not fit the IP").wait_for()
+    assert page.get_by_role("button", name="Start 1 ready").count() == 0
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    assert "Asia/Tokyo, but the IP is in America/Chicago" in fingerprint_row(page).inner_text()
+    page.locator("aside").get_by_role("button", name="Start", exact=True).click()
+    row(page, "a").get_by_text("Running").wait_for()  # the person decides

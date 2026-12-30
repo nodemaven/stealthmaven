@@ -49,6 +49,8 @@ _SHARED_NAMES = {"ac", "co", "com", "edu", "go", "gob", "gov", "ne", "net", "nom
 
 #: Fields whose change sends a profile out elsewhere, beside those of its proxy.
 ELSEWHERE = ("country", "region", "city")
+#: Fields whose change makes the browser say something else of itself.
+SAYS = ("engine", "timezone", "locale")
 
 
 def site_of(text: str) -> str:
@@ -145,6 +147,41 @@ def between(conn: sqlite3.Connection, profile_id: str, start: float, end: float)
         e for row in conn.execute(old, (profile_id, start)) for e in _told([row]) if e.get("up")
     )
     return {"events": _told(rows), "before": next(before, None)}
+
+
+def last_look(conn: sqlite3.Connection, profile_id: str) -> dict | None:
+    """What was seen of the browser at the last opening that looked: `look`, with `browser`."""
+    sql = "SELECT data FROM events WHERE profile = ? AND kind = 'opened' ORDER BY id DESC"
+    for (data,) in conn.execute(sql, (profile_id,)):
+        said = json.loads(data)
+        if said.get("look"):
+            return {**said["look"], "browser": said.get("browser")}
+    return None
+
+
+def looks(conn: sqlite3.Connection, profile_ids: list[str]) -> dict[str, dict]:
+    """For each profile what its last opening saw of its browser. Not when there was nothing
+    seen then, and not after a change of its IP, its browser or what that says: it has to be
+    looked at again."""
+    found = {}
+    sql = (
+        "SELECT kind, data FROM events WHERE profile = ? "
+        "AND kind IN ('opened', 'ip', 'new-ip', 'changed') ORDER BY id DESC"
+    )
+    for pid in profile_ids:
+        for kind, data in conn.execute(sql, (pid,)):  # ends after the newest few
+            said = json.loads(data)
+            if kind == "opened" and said.get("up"):
+                if said.get("look"):
+                    found[pid] = said["look"]
+                break
+            if kind in ("ip", "new-ip") or _said_otherwise(said.get("fields", [])):
+                break
+    return found
+
+
+def _said_otherwise(fields: list[str]) -> bool:
+    return any(f in (*ELSEWHERE, *SAYS) or f.startswith("proxy_") for f in fields)
 
 
 def drop_unopened(conn: sqlite3.Connection, profile_id: str) -> None:
