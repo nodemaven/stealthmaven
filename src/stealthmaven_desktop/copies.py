@@ -48,6 +48,7 @@ _LEFT_OUT = {
     "shader-cache",
     "shadercache",
     "startupcache",
+    "thumbnails",
 }
 _LOCKS = {"lockfile", "parent.lock", ".parentlock"}
 

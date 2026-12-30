@@ -992,6 +992,28 @@ def test_when_copies_are_made_is_set_in_settings(app, window):
     assert app.store.settings()["copies"] == "never"
 
 
+def test_of_two_quick_choices_the_last_one_stays(app, window):
+    app.login()
+    app.add("a")
+    page = window()
+    held = []
+
+    def hold(route):  # the first choice is late on its way
+        first = route.request.method == "POST" and not held
+        held.append(route) if first else route.continue_()
+
+    page.route("**/settings/copies", hold)
+    page.get_by_role("button", name="Settings").click()
+    when = page.get_by_label("Make a copy")
+    when.select_option(label="Never")
+    when.select_option(label="Once a day")
+    page.wait_for_timeout(300)
+    held[0].continue_()
+    page.get_by_text("Saved", exact=True).wait_for()
+    page.wait_for_timeout(500)
+    assert app.store.settings()["copies"] == when.input_value() == "day"
+
+
 def test_a_profile_being_copied_has_nothing_to_press(app, window):
     app.login()
     p = app.add("a", country="us")
