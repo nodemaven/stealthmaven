@@ -449,6 +449,7 @@ def test_what_new_profiles_start_with_is_kept_and_checked(agent, tmp_path):
     assert kept["copies"] == "never"
     assert kept["new_profiles"] == {"country": "us", "engine": "chrome", "all": True}
     for wrong in (
+        {"country": "us\n"},
         {"country": "USA"},
         {"country": None},
         {"engine": "opera"},

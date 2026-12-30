@@ -87,14 +87,14 @@ class Profile:
     last_used: float = 0.0
 
     def check(self) -> None:
-        if not _NAME.match(self.name):
+        if not _NAME.fullmatch(self.name):
             raise ValueError("name: 1-100 characters, no leading or trailing spaces")
         self.site = history.site_of(self.site)
         if self.engine not in ENGINES:
             raise ValueError(f"engine: one of {', '.join(ENGINES)}")
         if self.proxy_kind not in PROXY_KINDS:
             raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
-        if self.country and not _COUNTRY.match(self.country):
+        if self.country and not _COUNTRY.fullmatch(self.country):
             raise ValueError("country: two lowercase letters, such as us")
         self._check_place()
         if self.exit_os and self.exit_os not in exitos.NAMES:
@@ -229,7 +229,7 @@ _SETTINGS = threading.Lock()  # one writer of the settings at a time
 NEW_PROFILES = {
     "country": (
         "",
-        lambda v: isinstance(v, str) and (not v or bool(_COUNTRY.match(v))),
+        lambda v: isinstance(v, str) and (not v or bool(_COUNTRY.fullmatch(v))),
         "two lowercase letters, such as us, or empty for any",
     ),
     "engine": ("patchright", lambda v: v in ENGINES, f"one of {', '.join(ENGINES)}"),
