@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import history
+from .child import EXPORT, EXPORTED
 from .keystore import Secrets, nodemaven_login
 from .store import Store
 
@@ -24,6 +25,8 @@ INSTALL_TIMEOUT = 3600.0
 CANCELLED = "the start was cancelled"
 #: How long a stop waits for a closed browser's data to be copied.
 COPY_TIMEOUT = 900.0
+#: How long an open browser may take to write its cookies to a file.
+EXPORT_TIMEOUT = 30.0
 #: How a start ends without a browser.
 ENDED = ("failed", "moved", "shared")
 
@@ -71,6 +74,15 @@ def _born_windows(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def _answer(path: Path, asked: str) -> dict | None:
+    """What the browser's process answered to that request, or None as long as it did not."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return said if said.pop("id", None) == asked else None
+
+
 class Runner:
     def __init__(self, store: Store, secrets: Secrets | None = None, lookup: bool = True):
         self.store = store
@@ -83,6 +95,7 @@ class Runner:
         self._starts: dict[str, object] = {}
         #: Held while a lock file is judged, taken or cleared: requests come in threads.
         self._locks = threading.RLock()
+        self._exporting = threading.Lock()
 
     def _paths(self, profile_id: str) -> tuple[Path, Path, Path]:
         folder = self.store.profile_dir(profile_id)
@@ -182,10 +195,14 @@ class Runner:
             self._starts[profile_id] = this
         state = self._start(profile_id, timeout, cdp)
         if state["state"] != "running" and state.get("error") != CANCELLED:
-            why = {k: state[k] for k in ("error", "country", "ip") if k in state}
+            why = {k: state[k] for k in ("error", "country", "city", "ip") if k in state}
             with self._locks:
                 if self._starts.get(profile_id) is this:
-                    self._failures[profile_id] = {**why, "reason": state["state"]}
+                    self._failures[profile_id] = {
+                        **why,
+                        "reason": state["state"],
+                        "at": time.time(),
+                    }
         return state
 
     def fail(self, profile_id: str, reason: str, error: str) -> None:
@@ -287,6 +304,37 @@ class Runner:
                 f"could not start {Path(cmd[0]).name}: {exc.strerror or exc}. If the file is gone, "
                 "an antivirus may have removed it"
             ) from exc
+
+    def export_cookies(self, profile_id: str, timeout: float = EXPORT_TIMEOUT) -> dict:
+        """Have the profile's open browser write its cookies to a file in Downloads: its
+        name, and how many. Only the browser can read them, so it has to be open."""
+        folder = self.store.profile_dir(profile_id)
+        request, answer = folder / EXPORT, folder / EXPORTED
+        asked = uuid.uuid4().hex
+        with self._exporting:
+            if self.status(profile_id)["state"] != "running":
+                raise RuntimeError("the profile is not open; start it first")
+            answer.unlink(missing_ok=True)  # one that nobody waited for
+            ready = folder / "export.tmp"
+            ready.write_text(json.dumps({"id": asked}), encoding="utf-8")
+            os.replace(ready, request)
+            said, deadline = None, time.monotonic() + timeout
+            while not said and time.monotonic() < deadline:
+                time.sleep(0.1)
+                open_still = self.status(profile_id)["state"] == "running"
+                said = _answer(answer, asked)  # after the state: it may answer and close
+                if not open_still:
+                    break
+            request.unlink(missing_ok=True)
+            answer.unlink(missing_ok=True)
+        if not said:
+            raise RuntimeError(
+                "the browser did not say that its cookies are saved. Look in Downloads before "
+                "trying again: their file may be there"
+            )
+        if "error" in said:
+            raise RuntimeError(f"the cookies were not saved: {said['error']}")
+        return said
 
     def stop_all(self) -> None:
         """Close every browser before the app ends. All are told at once, and the copies

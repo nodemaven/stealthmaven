@@ -22,6 +22,7 @@ import time
 import traceback
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
@@ -54,7 +55,7 @@ _FILES = {
     "app.css": "text/css; charset=utf-8",
 }
 _ROUTE = re.compile(
-    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|keep-ip|cookies|copies|check|history))?$"
+    r"^/api/v1/profiles/([0-9a-f]{32})(?:/(start|stop|status|repin|new-exit|keep-ip|cookies|export-cookies|copies|check|history))?$"
 )
 
 
@@ -63,9 +64,9 @@ def all_text(values: list) -> bool:
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, **more):
         super().__init__(message)
-        self.status = status
+        self.status, self.more = status, more
 
 
 class NoFit(ApiError):
@@ -85,6 +86,7 @@ class Agent:
         #: the search itself, and a way to end it.
         self._searches: dict[str, dict] = {}
         self._search_lock = threading.Lock()
+        self._import_lock = threading.Lock()
 
     def _another_exit(self, profile_id: str) -> None:
         self._exits[profile_id] = self._exits.get(profile_id, 0) + 1
@@ -99,24 +101,36 @@ class Agent:
 
     def _views(self, profiles: list[Profile]) -> list[dict]:
         views = [self._one(p) for p in profiles]
-        ips = {v["id"]: ip for v in views if (ip := self._present_ip(v))}
-        shared = self.store.shared(ips) if ips else {}
+        now = {v["id"]: exit_ for v in views if (exit_ := self._present_exit(v))}
+        exits = {**self.store.last_exits([v["id"] for v in views if v["id"] not in now]), **now}
+        shared = self.store.shared({pid: e["ip"] for pid, e in now.items()}) if now else {}
         events = self.store.last_events()
         for view in views:
-            view["shared"] = shared.get(view["id"])
-            view["last_event"] = events.get(view["id"], 0)
+            pid = view["id"]
+            view["shared"] = shared.get(pid)
+            view["last_event"] = events.get(pid, 0)
+            exit_ = exits.get(pid)
+            view["exit"] = exit_ and {
+                **exit_,
+                "net": history.net_of(exit_["ip"]),
+                "site": history.owner_of(view["site"]),
+            }
         return views
 
     @staticmethod
-    def _present_ip(view: dict) -> str | None:
-        """The IP the profile is on, or would be at a start, as far as it is known."""
+    def _present_exit(view: dict) -> dict | None:
+        """The exit the profile is on, or would be at a start, as far as it is known."""
         status, check = view["status"], view["check"] or {}
-        if status["state"] == "running" and check.get("ip"):
-            newer = check["at"] > status.get("started", 0)
-            return check["ip"] if newer else status.get("ip")
-        if status["state"] == "running" or status.get("reason") == "shared":
-            return status.get("ip")
-        return check.get("ip")
+        running = status["state"] == "running"
+        opened = {"ip": status.get("ip"), "country": status.get("exit_country")}
+        opened.update(city=status.get("exit_city"), at=status.get("started"))
+        found = {k: check.get(k) for k in ("ip", "country", "city", "at")}
+        newer = found["ip"] and found["at"] > status.get("started", 0)
+        if not running and status.get("reason") == "shared":
+            found = {k: status.get(k) for k in ("ip", "country", "city", "at")}
+        elif running and not newer:
+            found = opened
+        return found if found["ip"] else None
 
     def _one(self, profile: Profile) -> dict:
         data = asdict(profile)
@@ -458,8 +472,10 @@ class Agent:
             return self._pin(profile.id)
 
     def cookies(self, profile_id: str, body: dict) -> dict:
-        """Queue cookies from a file's text; the profile's next start puts them in."""
-        self._profile(profile_id)
+        """Queue cookies from a file's text; the profile's next start puts them in. Refused
+        when another profile has the same, unless `anyway`: their sites would take the two
+        for one browser."""
+        profile = self._profile(profile_id)
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError(400, "text is required: the content of a JSON or cookies.txt file")
@@ -467,9 +483,44 @@ class Agent:
             parsed = cookie_files.parse(text)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
-        queued = cookie_files.queue(self.store.profile_dir(profile_id), parsed)
+        with self._import_lock:
+            same = self._same_cookies(profile, parsed)
+            if same and body.get("anyway") is not True:
+                raise ApiError(
+                    409,
+                    f"{same['name']} has the same cookies of {same['domain']}, which could take "
+                    "the two profiles for one browser. Send anyway: true to import them",
+                    same=same,
+                )
+            queued = cookie_files.queue(self.store.profile_dir(profile_id), parsed)
+        if same:
+            said = {"other": same["name"], "other_id": same["id"], "domain": same["domain"]}
+            self.store.note(profile_id, "same-cookies", **said)
         running = self.runner.status(profile_id)["state"] == "running"
         return {"queued": queued, "applies": "after a restart" if running else "at the next start"}
+
+    def _same_cookies(self, profile: Profile, cookies: list[dict]) -> dict | None:
+        """The profile that has most of the cookies that tell a browser apart, if one does."""
+        mine = cookie_files.marks(cookies)
+        most, found = 0, None
+        for other in self.store.list() if mine else []:
+            if other.id == profile.id:
+                continue
+            both = mine.keys() & cookie_files.known(self.store.profile_dir(other.id)).keys()
+            if len(both) > most:
+                domains = Counter(history.owner_of(mine[m]) for m in both)
+                most = len(both)
+                found = {"id": other.id, "name": other.name, "banned": other.banned}
+                found["domain"] = domains.most_common(1)[0][0]
+        return found
+
+    def export_cookies(self, profile_id: str) -> dict:
+        """Save the open browser's cookies as a file in Downloads."""
+        self._profile(profile_id)
+        try:
+            return self.runner.export_cookies(profile_id)
+        except RuntimeError as exc:
+            raise ApiError(409, str(exc)) from exc
 
     def check(self, profile_id: str) -> dict:
         exit_ = self._exits.get(profile_id)
@@ -576,7 +627,7 @@ def _handler(agent: Agent, token: str):
                 body = self._body() if method in ("POST", "PATCH") else None
                 result = self._route(method, parts.path, parse_qs(parts.query), body)
             except ApiError as exc:
-                return self._json(exc.status, {"error": str(exc)})
+                return self._json(exc.status, {"error": str(exc), **exc.more})
             except Exception:  # noqa: BLE001 - no traceback, path or secret to the caller
                 _log_error(agent.store.root, method, parts.path)
                 return self._json(500, {"error": "internal error, see the agent log"})
@@ -640,6 +691,8 @@ def _handler(agent: Agent, token: str):
                     return getattr(agent, action)(pid)
                 elif method == "POST" and action == "cookies":
                     return agent.cookies(pid, body or {})
+                elif method == "POST" and action == "export-cookies":
+                    return agent.export_cookies(pid)
                 elif method == "GET" and action == "status":
                     return agent.status(pid)
             raise ApiError(404, "no such route")

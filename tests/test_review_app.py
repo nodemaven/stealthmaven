@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -280,7 +281,9 @@ def test_the_reason_of_a_failed_start_stays_until_the_next_one(tmp_path, monkeyp
     code = WRITE + "say(state='failed', error='HTTP/1.1 407'); (f / 'running.lock').unlink()"
     run, pid = _child(tmp_path, monkeypatch, code)
     assert run.start(pid, timeout=10)["state"] == "failed"
-    assert run.status(pid) == {"state": "stopped", "error": "HTTP/1.1 407", "reason": "failed"}
+    status = run.status(pid)
+    assert abs(status.pop("at") - time.time()) < 30
+    assert status == {"state": "stopped", "error": "HTTP/1.1 407", "reason": "failed"}
 
 
 def test_a_start_that_met_another_country_says_which_until_it_is_settled(tmp_path, monkeypatch):
@@ -290,7 +293,7 @@ def test_a_start_that_met_another_country_says_which_until_it_is_settled(tmp_pat
     run, pid = _child(tmp_path, monkeypatch, code)
     assert run.start(pid, timeout=10)["state"] == "moved"
     stopped = {"state": "stopped", "error": "elsewhere", "reason": "moved", "country": "pl"}
-    assert run.status(pid) == stopped
+    assert {**run.status(pid), "at": 0} == {**stopped, "at": 0}
     run.forget(pid)
     assert run.status(pid) == {"state": "stopped"}
 

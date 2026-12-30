@@ -363,6 +363,10 @@ class Store:
         with self._db() as conn:
             return history.last_written(conn)
 
+    def last_exits(self, profile_ids: list[str]) -> dict[str, dict]:
+        with self._db() as conn:
+            return history.last_exits(conn, profile_ids)
+
     def shared(self, ips: dict[str, str], profiles: list[Profile] | None = None) -> dict:
         """Which of these profiles, each on its IP, another one of its site was before."""
         profiles = profiles or self.list()

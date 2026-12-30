@@ -29,7 +29,7 @@ export async function api(method, path, body) {
     throw new Error("The app does not answer. Close it and open it again.");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { same: data.same });
   return data;
 }
 
@@ -148,11 +148,22 @@ export const expected = (p) => p.pinned_country || (p.proxy_kind === "nodemaven"
 /** Where the profile's exit was last seen: running now, or in a check that still counts. */
 export function seen(p) {
   const s = p.status;
-  const later = s.state === "running" && p.check?.ok && p.check.at > s.started ? p.check : null;
-  if (later) return later;
+  if (checkedOpen(p)?.ok) return p.check;
   if (s.state === "running") return s.exit_country ? { country: s.exit_country, city: s.exit_city, ip: s.ip } : null;
   const c = freshCheck(p);
   return c && c.ok ? c : null;
+}
+
+/** The last check, if it was made while the profile's present browser was open. */
+export const checkedOpen = (p) =>
+  p.status.state === "running" && p.check && p.check.at > p.status.started ? p.check : null;
+
+/** Whether the exit was seen within the hour, and as it has to be. */
+export function sure(p) {
+  const s = p.status;
+  const check = s.state === "running" ? checkedOpen(p) : p.check;
+  if (check) return check === freshCheck(p) && check.ok && !check.warning;
+  return s.state === "running" && !!s.ip && Date.now() / 1000 - s.started < FRESH;
 }
 
 /** The IP a start would go out through, as far as it is known. */

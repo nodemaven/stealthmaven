@@ -325,7 +325,8 @@ def test_a_start_refused_for_its_ip_says_which_until_a_check_finds_another(
     with pytest.raises(ApiError):
         agent.start(two[1].id, {})
     now = view(agent, two[1])
-    assert now["status"] == {"state": "stopped", "reason": "shared", "error": "e", "ip": IP}
+    stopped = {"state": "stopped", "reason": "shared", "error": "e", "ip": IP}
+    assert {**now["status"], "at": 0} == {**stopped, "at": 0}
     assert now["shared"]["name"] == "one"
     found = {"ok": True, "ip": OTHER_IP, "country": "us"}
     monkeypatch.setattr(proxycheck, "check", lambda *a, **kw: dict(found))

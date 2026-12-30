@@ -3,16 +3,27 @@
 Two formats: JSON (a list, as Cookie-Editor, EditThisCookie or Playwright export
 it) and the Netscape cookies.txt layout. Cookies are kept in the profile folder
 until its next start puts them into the browser, then the file is removed.
+
+And back: what an open browser holds, as a JSON file other tools take. Of the cookies a
+profile has, only fingerprints are kept, to tell when another one is given the same.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
+from datetime import date
 from pathlib import Path
 
 from .store import private_write
 
 PENDING = "pending-cookies.json"
+MARKS = "cookie-marks.json"
+#: What tells one browser from another: a long unbroken run with a digit in it. Without one a
+#: value may be a setting, such as a language or a time zone, which strangers have in common.
+TELLING = re.compile(r"(?=[A-Za-z_-]*\d)[\w-]{16,}", re.ASCII)
 _SAME_SITE = {
     "lax": "Lax",
     "strict": "Strict",
@@ -48,6 +59,15 @@ def _from_json_item(item: dict) -> dict:
         cookie["sameSite"] = same
         if same == "None":
             cookie["secure"] = True  # browsers drop SameSite=None without Secure
+    part = item.get("partitionKey")  # of a site inside another one: which one that is
+    if isinstance(part, dict):
+        if isinstance(part.get("hasCrossSiteAncestor"), bool):
+            cookie["_crHasCrossSiteAncestor"] = part["hasCrossSiteAncestor"]
+        part = part.get("topLevelSite")
+    if part and isinstance(part, str):
+        cookie["partitionKey"] = part
+    else:
+        cookie.pop("_crHasCrossSiteAncestor", None)
     return cookie
 
 
@@ -107,11 +127,92 @@ def queue(folder: Path, cookies: list[dict]) -> int:
     """Add cookies for the next start; a later file replaces earlier cookies of the same key."""
     path = folder / PENDING
     kept = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-    key = lambda c: (c["name"], c["domain"], c["path"])  # noqa: E731
+    key = lambda c: (c["name"], c["domain"], c["path"], c.get("partitionKey"))  # noqa: E731
     merged = {key(c): c for c in kept}
     merged.update({key(c): c for c in cookies})
     private_write(path, json.dumps(list(merged.values())))
     return len(merged)
+
+
+def marks(cookies: list[dict]) -> dict[str, str]:
+    """Fingerprints of the cookies that tell one browser from another, each with its domain.
+    A value cannot be read back from one."""
+    found = {}
+    for c in cookies:
+        if TELLING.search(c["value"]):
+            domain = c["domain"].lstrip(".").lower()
+            text = json.dumps([domain, c["name"], c["value"]])
+            found[hashlib.sha256(text.encode()).hexdigest()] = domain
+    return found
+
+
+def remember(folder: Path, cookies: list[dict]) -> None:
+    """Keep the fingerprints of what the profile's browser holds now."""
+    _keep(folder, marks(cookies))
+
+
+def _keep(folder: Path, found: dict[str, str]) -> None:
+    ready = folder / "cookie-marks.tmp"
+    private_write(ready, json.dumps(found))
+    os.replace(ready, folder / MARKS)
+
+
+def known(folder: Path) -> dict[str, str]:
+    """Fingerprints of the profile's cookies: in its browser when that was last open, and
+    waiting for its next start. A file that cannot be read counts as none."""
+    found = {}
+    for name, read in ((MARKS, dict), (PENDING, marks)):
+        try:
+            found.update(read(json.loads((folder / name).read_text(encoding="utf-8"))))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return found
+
+
+_AS_EXPORTED = {"Lax": "lax", "Strict": "strict", "None": "no_restriction"}
+
+
+def as_file(cookies: list[dict]) -> str:
+    """The browser's cookies as Cookie-Editor writes them, which most tools can read."""
+    items = []
+    for c in cookies:
+        item = {k: c[k] for k in ("domain", "name", "value", "path", "httpOnly", "secure")}
+        item["hostOnly"] = not c["domain"].startswith(".")
+        item["sameSite"] = _AS_EXPORTED.get(c.get("sameSite"), "unspecified")
+        item["session"] = c.get("expires", -1) <= 0
+        if not item["session"]:
+            item["expirationDate"] = c["expires"]
+        if c.get("partitionKey"):
+            inside = c.get("_crHasCrossSiteAncestor", True)
+            item["partitionKey"] = {
+                "topLevelSite": c["partitionKey"],
+                "hasCrossSiteAncestor": inside,
+            }
+        items.append(item)
+    return json.dumps(items, indent=2, ensure_ascii=False)
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """`name` in the folder, with a number when a file there has it."""
+    name = Path(name)
+    target, n = folder / name.name, 1
+    while target.exists():
+        target, n = folder / f"{name.stem} ({n}){name.suffix}", n + 1
+    return target
+
+
+def save(folder: Path, profile_name: str, cookies: list[dict]) -> Path:
+    """Write the cookies to a new file in `folder`, which only this user can read."""
+    title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", profile_name)
+    title = title.encode()[:180].decode(errors="ignore")  # names of files have a limit
+    folder.mkdir(parents=True, exist_ok=True)
+    target = free_name(folder, f"cookies of {title} {date.today().isoformat()}.json")
+    try:
+        private_write(target, as_file(cookies))
+    except BaseException:
+        target.unlink(missing_ok=True)  # half of the logins, under a name that says all
+        raise
+    return target
 
 
 def load_into(context, folder: Path) -> tuple[int, list[str]]:
@@ -130,5 +231,6 @@ def load_into(context, folder: Path) -> tuple[int, list[str]]:
                 context.add_cookies([cookie])
             except Exception:  # noqa: BLE001
                 refused.append(cookie["name"])
+    _keep(folder, known(folder))  # before they are gone from here: another may be given them
     path.unlink()
     return len(cookies) - len(refused), refused
