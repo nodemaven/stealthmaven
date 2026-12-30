@@ -22,6 +22,10 @@ PAGE = 200
 #: How long a time may be asked for at once, in seconds.
 SPAN = 31 * 86400
 
+#: The events that say where a profile goes out. SQLite takes an index for them only when a
+#: query has these very words. Openings without an IP, as with SOCKS5, are left out.
+_ABOUT_EXITS = "(net IS NOT NULL OR kind IN ('new-ip', 'changed'))"
+
 SCHEMA = [
     """
     CREATE TABLE events (
@@ -36,6 +40,7 @@ SCHEMA = [
     """,
     "CREATE INDEX events_by_profile ON events (profile, id, written)",
     "CREATE INDEX events_by_net ON events (net, at) WHERE net IS NOT NULL",
+    f"CREATE INDEX events_by_exit ON events (profile, id) WHERE {_ABOUT_EXITS}",
 ]
 
 
@@ -157,7 +162,8 @@ def present(conn: sqlite3.Connection, profile_id: str) -> tuple[int, dict] | Non
 def delete(conn: sqlite3.Connection, profile_id: str) -> None:
     """Remove the profile's events, and its name from those of others."""
     conn.execute("DELETE FROM events WHERE profile = ?", (profile_id,))
-    for event, data in conn.execute("SELECT id, data FROM events WHERE kind = 'shared'").fetchall():
+    sql = "SELECT id, data FROM events WHERE kind IN ('shared', 'same-cookies')"
+    for event, data in conn.execute(sql).fetchall():
         said = json.loads(data)
         if said.get("other_id") == profile_id:
             mark(conn, event, other="", other_id="")
@@ -166,6 +172,30 @@ def delete(conn: sqlite3.Connection, profile_id: str) -> None:
 def last_written(conn: sqlite3.Connection) -> dict[str, float]:
     """When each profile's history last changed."""
     return dict(conn.execute("SELECT profile, MAX(written) FROM events GROUP BY profile"))
+
+
+def last_exits(conn: sqlite3.Connection, profile_ids: list[str]) -> dict[str, dict]:
+    """Where each profile's browser last went out: ip, country, city, at. Not for one that
+    was given another proxy or asked for a new IP since: it will go out elsewhere."""
+    found = {}
+    sql = (
+        "SELECT at, kind, net, data FROM events "
+        f"WHERE profile = ? AND {_ABOUT_EXITS} ORDER BY id DESC"
+    )
+    for pid in profile_ids:
+        for at, kind, net, data in conn.execute(sql, (pid,)):  # ends after the newest few
+            if kind == "new-ip":
+                break
+            said = json.loads(data)
+            if kind == "changed" and any(
+                f == "country" or f.startswith("proxy_") for f in said.get("fields", [])
+            ):
+                break
+            if net and said.get("up"):
+                place = {k: said.get(k) for k in ("ip", "country", "city")}
+                found[pid] = {**place, "at": said.get("until", at)}
+                break
+    return found
 
 
 def _stays(conn: sqlite3.Connection, net: str, site: str, known: dict) -> dict[str, tuple]:

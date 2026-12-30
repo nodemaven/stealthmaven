@@ -53,6 +53,10 @@ class Runner:
         if self.status(pid)["state"] == "stopped":
             self.states.pop(pid, None)
 
+    def export_cookies(self, pid):
+        self.calls.append(("export", pid))
+        return {"file": "/saved/cookies of a.json", "count": 1}
+
     @contextmanager
     def held(self, pid):
         yield
@@ -1024,3 +1028,266 @@ def test_a_profile_being_copied_has_nothing_to_press(app, window):
     page = window()
     row(page, "a").get_by_text("Making a copy").wait_for()
     assert row(page, "a").get_by_role("button", name="Wait").is_disabled()
+
+
+def connect(app, name, ip, **values):
+    """A profile that was open on `ip`, whatever else was."""
+    p = app.add(name, country="us", **values)
+    event = app.store.note(p.id, "opened")
+    with app.store._db() as conn:
+        conn.execute("UPDATE events SET net = ? WHERE id = ?", (ip, event))
+    app.store.mark(event, up=True, ip=ip, country="us", city="Dallas", site=p.site)
+    return p
+
+
+def lane(page, ip):
+    return page.locator(".lane", has_text=ip)
+
+
+def test_connections_show_who_goes_out_through_which_ip(app, window):
+    app.login()
+    connect(app, "alone", "192.0.2.1", site="shop.example")
+    first = connect(app, "first", "192.0.2.2", site="shop.example")
+    second = connect(app, "second", "192.0.2.2", site="ads.shop.example")
+    for name, site in (("mail", "mail.example"), ("news", "news.example")):
+        connect(app, name, "192.0.2.3", site=site)
+    connect(app, "blank", "192.0.2.4")
+    connect(app, "other", "192.0.2.4", site="shop.example")
+    app.add("never", country="us")
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    page.get_by_role("heading", name="Connections").wait_for()
+    assert page.locator(".lane b").count() == 5
+    assert "192.0.2.2" in page.locator(".lane").first.inner_text()  # what is wrong comes first
+    bad = page.locator(".lane.bad")
+    assert bad.count() == 1
+    bad.get_by_text("2 accounts of shop.example on one IP. The site could connect").wait_for()
+    assert "2 accounts, each of another site" in lane(page, "192.0.2.3").inner_text()
+    assert "Add their sites" in lane(page, "192.0.2.4").inner_text()
+    alone = lane(page, "192.0.2.1").inner_text()
+    assert "Dallas" in alone and "United States" in alone and "accounts" not in alone
+    page.locator(".lane", has_text="IP not known").get_by_role("button", name="never").wait_for()
+
+    page.get_by_role("button", name="Problems 1").click()
+    assert page.locator(".lane").count() == 1
+    app.agent.keep_ip(second.id, {"ip": "192.0.2.2", "with": first.id})
+    page.get_by_text("No problems found.").wait_for()
+    page.get_by_role("button", name="All", exact=True).click()
+    lane(page, "192.0.2.2").get_by_text("Accounts of shop.example, as you allowed").wait_for()
+    assert page.locator(".lane.bad").count() == 0
+
+
+def test_connections_keep_up_and_lead_to_the_profile(app, window, answers):
+    app.login()
+    app.add("a", country="us", folder="shops", site="shop.example")
+    b = app.add("b", country="us", folder="mail")
+    answers["a"] = {"ok": False, "error": "timed out"}
+    page = window()
+    page.get_by_role("button", name="shops").click()
+    page.get_by_label("Search profiles").fill("a")
+    page.get_by_role("button", name="Connections").click()
+    page.get_by_role("button", name="Problems 0").wait_for()
+    app.agent.check(app.store.list()[0].id)
+    page.get_by_role("button", name="Problems 1").click()
+    lost = page.locator(".lane.bad", has_text="IP not known")
+    lost.get_by_text("Proxy does not answer").wait_for()
+    page.get_by_role("button", name="All", exact=True).click()
+    app.agent.check(b.id)
+    up = {"state": "running", "exit_country": "us", "ip": "192.0.2.7", "started": time.time()}
+    app.runner.answers[b.id] = up
+    lane(page, "192.0.2.7").get_by_role("button", name="Start").click()
+    lane(page, "192.0.2.7").get_by_role("button", name="Stop").wait_for()
+    page.locator(".lane").get_by_role("button", name="b", exact=True).click()
+    page.locator("#side h2", has_text="b").wait_for()
+    row(page, "a").wait_for()
+    row(page, "b").wait_for()  # neither the group nor the search hides it
+
+
+def test_a_green_connection_was_checked_and_is_for_one_account_of_its_site(app, window):
+    app.login()
+    sites = {"seen": "shop.example", "old": "shop.example", "bare": "", "gone": "x.example"}
+    for i, (name, site) in enumerate(sites.items()):
+        banned = "2026-01-31" if name == "gone" else ""
+        p = connect(app, name, f"192.0.2.{i}", site=site, banned=banned)
+        if name != "old":
+            found = {"ok": True, "ip": f"192.0.2.{i}", "country": "us", "city": "Dallas"}
+            app.agent._checks[p.id] = {**found, "at": time.time()}
+    app.add("never", country="us", site="shop.example")
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    page.locator(".lane.good", has_text="seen").wait_for()
+    assert page.locator(".lane.good").count() == 1
+    assert page.locator(".lane.bad").count() == 0
+    assert page.locator(".lane").count() == 5
+
+
+def checked(app, name, ip, **values):
+    """A profile that was checked a moment ago and never opened."""
+    p = app.add(name, country="us", **values)
+    found = {"ok": True, "ip": ip, "country": "us", "city": "Dallas", "at": time.time()}
+    app.agent._checks[p.id] = found
+    return p
+
+
+def test_accounts_of_one_site_are_met_before_either_was_opened(app, window):
+    app.login()
+    for name, day in (("a", ""), ("b", ""), ("c", ""), ("d", "2026-01-31")):
+        ip = "192.0.2.1" if name in "ab" else "192.0.2.2"
+        checked(app, name, ip, site="shop.example", banned=day)
+    two = [checked(app, name, "192.0.2.4", site="shop.example") for name in "gh"]
+    two[1].shares = [f"{two[0].id} 192.0.2.4"]
+    app.store.update(two[1])
+    for name in "ef":
+        checked(app, name, "192.0.2.3", site="shop.example", banned="2026-01-31")
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    lane(page, "192.0.2.1").get_by_text("2 accounts of shop.example on one IP").wait_for()
+    lane(page, "192.0.2.2").get_by_text("2 accounts of shop.example on one IP").wait_for()
+    lane(page, "192.0.2.3").get_by_text("all marked as banned").wait_for()
+    lane(page, "192.0.2.4").get_by_text("as you allowed").wait_for()
+    assert page.locator(".lane.bad").count() == 2
+    assert page.locator(".lane.good").count() == 0
+
+
+def test_an_open_browser_is_green_only_as_its_last_check_says(app, window):
+    app.login()
+    p = app.add("a", country="us", site="shop.example")
+    now = time.time()
+    up = {"state": "running", "exit_country": "us", "ip": "192.0.2.7", "started": now - 60}
+    app.runner.states[p.id] = up
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    page.locator(".lane.good").wait_for()
+    for check in (
+        {"ok": False, "error": "timed out", "at": now},
+        {"ok": True, "ip": "192.0.2.8", "country": "de", "warning": "x", "at": now},
+    ):
+        app.agent._checks[p.id] = check
+        page.locator(".lane:not(.good)").wait_for()
+        app.agent._checks.clear()
+        page.locator(".lane.good").wait_for()
+    app.runner.states[p.id] = {**up, "started": now - 3 * 3600}
+    page.locator(".lane:not(.good)").wait_for()
+
+
+def test_an_account_that_was_there_before_is_named(app, window):
+    app.login()
+    first = connect(app, "earlier", "192.0.2.1", site="shop.example")
+    now = {"ok": True, "ip": "192.0.2.9", "country": "us", "city": "", "at": time.time()}
+    app.agent._checks[first.id] = now  # it is elsewhere by now
+    p = app.add("later", country="us", site="shop.example")
+    up = {"state": "running", "exit_country": "us", "ip": "192.0.2.1", "started": time.time()}
+    app.runner.states[p.id] = up  # its own state says nothing of it
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    bad = page.locator(".lane.bad")
+    bad.get_by_text("earlier, of the same site as later, was on this IP").wait_for()
+    assert bad.count() == 1 and p.name in bad.inner_text()
+
+
+def test_every_profile_without_a_known_ip_can_be_reached(app, window):
+    app.login()
+    for i in range(60):
+        app.add(f"p{i:02}", country="us")
+    app.agent._checks[app.store.list()[-1].id] = {"ok": False, "error": "x", "at": time.time()}
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    page.locator(".lane.bad").get_by_role("button", name="p59").wait_for()  # the problem first
+    page.get_by_role("button", name="All", exact=True).click()
+    page.get_by_text("50 of 59 are shown").wait_for()
+    assert page.locator(".lane.bad li").count() == 1
+    page.get_by_role("button", name="Show 9 more").click()
+    assert page.locator(".lane li").count() == 60
+
+
+def test_a_profile_left_without_its_cookies_is_told_and_not_asked_about(app, window, monkeypatch):
+    app.login()
+    app.agent.cookies(app.add("one", country="us").id, {"text": TELLING})
+    monkeypatch.setattr(Agent, "delete", lambda *a: (_ for _ in ()).throw(ApiError(409, "busy")))
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_label("Name", exact=True).fill("new")
+    page.get_by_text("All settings").click()
+    page.get_by_label("Cookies").fill(TELLING)
+    page.get_by_role("button", name="Only create").click()
+    page.locator("small.error", has_text="new was created without them").wait_for()
+    assert page.get_by_role("dialog").count() == 0
+
+
+def test_connections_of_many_profiles_open_on_the_problems(app, window):
+    app.login()
+    for i in range(120):
+        connect(app, f"p{i}", f"192.0.2.{i % 119}", site="shop.example")
+    page = window()
+    page.get_by_role("button", name="Connections").click()
+    page.locator(".lane.bad", has_text="192.0.2.0").wait_for()
+    assert page.locator(".lane").count() == 1
+    page.get_by_role("button", name="All", exact=True).click()
+    assert page.locator(".lane").count() == 50
+    page.get_by_role("button", name="Show 50 more").click()
+    page.get_by_role("button", name="Show 19 more").click()
+    assert page.locator(".lane").count() == 119
+
+
+TELLING = "#HttpOnly_.shop.example\tTRUE\t/\tTRUE\t0\tsid\t0123456789abcdef\n"
+
+
+def test_the_same_cookies_are_taken_only_after_a_yes(app, window, tmp_path):
+    app.login()
+    one, two = (app.add(n, country="us") for n in ("one", "two"))
+    app.agent.cookies(one.id, {"text": TELLING})
+    file = tmp_path / "c.txt"
+    file.write_text(TELLING)
+    page = window()
+    row(page, "two").get_by_role("button", name="two", exact=True).click()
+
+    def choose():
+        page.get_by_role("button", name="More").click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Import cookies").click()
+        chooser.value.set_files(file)
+        page.get_by_role("dialog", name="Import the same cookies?").wait_for()
+
+    choose()
+    page.get_by_text("one has the same cookies of shop.example").wait_for()
+    page.get_by_role("button", name="Cancel").click()
+    waiting = app.store.profile_dir(two.id) / "pending-cookies.json"
+    assert not waiting.exists()
+    choose()
+    page.get_by_role("button", name="Import anyway").click()
+    page.get_by_text("two: 1 cookies, in use at the next start").wait_for()
+    assert waiting.exists()
+    page.get_by_text("Given the same cookies as one").wait_for()
+
+
+def test_a_new_profile_with_the_cookies_of_another_is_made_after_a_yes(app, window):
+    app.login()
+    app.agent.cookies(app.add("one", country="us", banned="2026-01-31").id, {"text": TELLING})
+    page = window()
+    page.get_by_role("button", name="New profile").click()
+    page.get_by_label("Name", exact=True).fill("new")
+    page.get_by_text("All settings").click()
+    page.get_by_label("Cookies").fill(TELLING)
+    page.get_by_role("button", name="Only create").click()
+    page.get_by_text("one is marked as banned").wait_for()
+    page.get_by_role("button", name="Cancel").last.click()
+    page.locator("small.error", has_text="one has the same cookies of shop.example").wait_for()
+    assert [p.name for p in app.store.list()] == ["one"]
+    page.get_by_role("button", name="Only create").click()
+    page.get_by_role("button", name="Import anyway").click()
+    row(page, "new").wait_for()
+    assert [p.name for p in app.store.list()] == ["new", "one"]
+    assert app.runner.calls == []
+
+
+def test_cookies_are_exported_from_an_open_browser_only(app, window):
+    app.login()
+    p = app.add("a", country="us")
+    page = window()
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.get_by_role("button", name="More").click()
+    assert page.get_by_role("button", name="Export cookies").is_disabled()
+    app.runner.states[p.id] = {"state": "running", "exit_country": "us", "started": 1}
+    page.locator("button:enabled", has_text="Export cookies").click()
+    page.get_by_text("1 cookie saved: /saved/cookies of a.json.").wait_for()
+    assert app.runner.calls == [("export", p.id)]

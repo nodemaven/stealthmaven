@@ -170,9 +170,11 @@ def split_password(url: str) -> tuple[str, str]:
     return f"{parts.scheme}://{netloc}", parts.password or ""
 
 
-def private_write(path: Path, text: str) -> None:
-    """Write a file only this user can read. On Windows the app's folder sees to that."""
-    path.unlink(missing_ok=True)
+def private_write(path: Path, text: str, new: bool = False) -> None:
+    """Write a file only this user can read. On Windows the app's folder sees to that. With
+    `new`, one that is there already is left alone: FileExistsError."""
+    if not new:
+        path.unlink(missing_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with open(fd, "w", encoding="utf-8") as file:
         file.write(text)
@@ -187,7 +189,7 @@ _SCHEMA = [
         data TEXT NOT NULL
     )
     """,
-    # 2-4: what happened to them
+    # 2-5: what happened to them
     *history.SCHEMA,
 ]
 _COLUMNS = {f.name for f in fields(Profile)}
@@ -365,6 +367,10 @@ class Store:
     def last_events(self) -> dict[str, float]:
         with self._db() as conn:
             return history.last_written(conn)
+
+    def last_exits(self, profile_ids: list[str]) -> dict[str, dict]:
+        with self._db() as conn:
+            return history.last_exits(conn, profile_ids)
 
     def shared(self, ips: dict[str, str], profiles: list[Profile] | None = None) -> dict:
         """Which of these profiles, each on its IP, another one of its site was before."""

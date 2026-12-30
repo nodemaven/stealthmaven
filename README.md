@@ -59,6 +59,10 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   the two. Ask the proxy for a new IP, or let the two share it. Hosts of one domain, such
   as ads.shop.example and shop.example, are one site. The site also opens at start, when no
   tabs came back; a start with `cdp` leaves that to the script. A SOCKS5 exit is not known, so it cannot be compared.
+- **Connections**: which account goes out through which IP, now or when it was last open.
+  Red where two accounts of one site have one IP that you did not let them share, or a
+  profile needs you. Green where the IP
+  was seen within the hour and no other account of the site is on it. Grey is not known.
 - **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
   this computer and goes with the profile when you delete it.
 - **Banned accounts**: mark a profile as banned, with the day, and it shows what a site
@@ -84,7 +88,14 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
   anything is created, with a `name` column and any of `site`, `folder`, `tags`, `country`,
   `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
-  `timezone`, `locale`, `notes`.
+  `timezone`, `locale`, `notes`. When another profile is known to have
+  the same cookies, you are asked first: a site could take the two for one browser. To tell,
+  the app keeps fingerprints (SHA-256) of a profile's cookies while its browser is open, up
+  to date to about a minute, and not the cookies. A profile that was not opened since the app
+  does this is not compared. Only long values with a digit count: strangers have the
+  shorter ones, such as a language, in common.
+- **Export**: the cookies of an open profile, as a JSON file in Downloads. The file is not
+  encrypted: who has it has the account's logins.
 - **Secrets**: proxy passwords go to the system keyring, never to the app's files.
   Cookies queued for import wait in the profile's folder, unencrypted, until its next
   start.
@@ -128,12 +139,13 @@ call("POST", f"profiles/{profile['id']}/stop")
 
 | Call | What it does |
 |---|---|
-| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, and `search` while an exit is being looked for |
+| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, `exit`, where it goes out or last did (`ip`, `country`, `city`, `at`, `net`: what a site takes for one connection, `site`: its domain), or null, and `search` while an exit is being looked for |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data. `banned` is the day of a ban, as in `2026-01-31` |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
 | `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running`, `saving` (the browser has closed and is being copied) |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
-| `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
+| `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}`. `409` with `same` when another profile has these cookies; `"anyway": true` queues them all the same |
+| `POST /api/v1/profiles/<id>/export-cookies` | save the cookies of an open profile as a file in Downloads: `file` with its folder, `count` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
 | `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
 | `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970 and at most 31 days apart, and `before`: the last opening before that |

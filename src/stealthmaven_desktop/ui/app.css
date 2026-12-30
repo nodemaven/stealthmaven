@@ -85,6 +85,20 @@ button.name:hover { text-decoration: underline; }
 .state.wait { color: var(--soft); }
 .badge { background: var(--tint); color: var(--on-tint); font-weight: 600; border-radius: 20px; padding: 3px 10px; margin-right: 8px; }
 .selected .badge { background: var(--panel); }
+/* One IP and the accounts on it, joined like the nodes of the logo. */
+.note { color: var(--soft); max-width: 78ch; margin: -6px 0 14px; }
+.lane { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 0 34px; align-items: center; margin-bottom: 14px; --wire: var(--control); }
+.lane.good { --wire: var(--node); }
+.lane.bad { --wire: var(--bad); }
+.exit { background: var(--panel); border: 2px solid var(--wire); border-radius: 12px; padding: 12px 14px; overflow-wrap: anywhere; position: relative; }
+.exit::after { content: ""; position: absolute; left: 100%; top: 50%; width: 20px; height: 2px; background: var(--wire); }
+.lane ul { list-style: none; margin: 0; padding: 0; }
+.lane li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: center; background: var(--panel); border-radius: 10px; padding: 9px 14px; position: relative; min-height: 54px; }
+.lane li + li { margin-top: 6px; }
+.lane li::before { content: ""; position: absolute; right: 100%; top: 50%; width: 16px; height: 2px; background: var(--wire); }
+.lane li:not(:only-child)::after { content: ""; position: absolute; right: calc(100% + 14px); top: -3px; bottom: -3px; width: 2px; background: var(--wire); }
+.lane li:first-child:not(:only-child)::after { top: 50%; }
+.lane li:last-child:not(:only-child)::after { bottom: 50%; }
 .past { list-style: none; margin: 0 0 8px; padding: 0; }
 .past li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .empty { background: var(--panel); border-radius: 12px; padding: 32px; text-align: center; }

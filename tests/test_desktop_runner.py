@@ -4,12 +4,15 @@ The browser tests use no proxy and no exit lookup, so nothing leaves the machine
 Skipped when patchright's Chromium is not installed.
 """
 
+import os
 import select
 import socket
 import socketserver
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -294,3 +297,34 @@ def test_the_wait_for_a_closing_browser_begins_when_it_is_met(monkeypatch):
     with pytest.raises(RuntimeError):
         child._launch(launch, {})
     assert said == [""]  # another failure is not waited out
+
+
+def test_an_open_browser_saves_its_cookies_and_is_known_by_them(tmp_path, monkeypatch):
+    from stealthmaven_desktop import cookies
+
+    # On these two the browsers are under the home this test replaces.
+    kept = {"linux": ".cache/ms-playwright", "darwin": "Library/Caches/ms-playwright"}
+    if sys.platform in kept and "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / kept[sys.platform]))
+    home = tmp_path / "home"
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    store = Store(tmp_path / "root")
+    p = store.add(Profile(name="c", proxy_kind="none", timezone="UTC"))
+    folder = store.profile_dir(p.id)
+    line = "#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t1999999999\tsid\t0123456789abcdef\n"
+    cookies.queue(folder, cookies.parse(line))
+    runner = Runner(store, lookup=False)
+    try:
+        first = runner.start(p.id)
+        if first["state"] == "failed" and "install" in first.get("error", "").lower():
+            pytest.skip(first["error"][:80])
+        assert first["state"] == "running", first
+        said = runner.export_cookies(p.id)
+        saved = cookies.parse(Path(said["file"]).read_text(encoding="utf-8"))
+        assert Path(said["file"]).parent == home / "Downloads"
+        assert said["count"] == 1
+        assert (saved[0]["name"], saved[0]["value"]) == ("sid", "0123456789abcdef")
+    finally:
+        runner.stop(p.id)
+    assert cookies.known(folder).keys() == cookies.marks(saved).keys()

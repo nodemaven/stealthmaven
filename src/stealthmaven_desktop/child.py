@@ -12,12 +12,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from . import cookies as cookie_files
 from . import copies
 from .cookies import load_into
 from .store import Profile, Store
@@ -28,6 +30,10 @@ EXIT_FAILED = 4
 EXIT_SHARED = 5
 #: How often a running browser is noted in the history, in seconds.
 BEAT = 300.0
+#: How often the fingerprints of a running browser's cookies are renewed, in seconds.
+MARKING = 60.0
+#: A file by this name asks a running browser for its cookies, and the other one answers.
+EXPORT, EXPORTED = "export.json", "exported.json"
 #: How long a start waits for the profile's last browser to be gone.
 CLOSING = 20.0
 #: How a start ends when another Chromium has the profile. It says so in the language of the
@@ -126,7 +132,27 @@ def _launch(launch, options: dict, attempts: int = 3, pause: float = 2.0):
         time.sleep(wait)
 
 
+_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"  # Windows' name for the folder
+
+
 def downloads_folder() -> Path:
+    """The person's own: it can be moved, and on Linux it has a name in their language."""
+    try:
+        if sys.platform == "win32":
+            import winreg
+
+            where = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, where) as key:
+                named = os.path.expandvars(winreg.QueryValueEx(key, _DOWNLOADS)[0])
+        else:
+            config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+            text = Path(config, "user-dirs.dirs").read_text(encoding="utf-8")
+            named = re.search(r'^XDG_DOWNLOAD_DIR="(.+)"', text, re.M)[1]
+            named = named.replace("$HOME", str(Path.home()))
+        if Path(named).is_absolute():
+            return Path(named)
+    except (OSError, ValueError, TypeError):
+        pass  # nothing is said about it: the usual place
     return Path.home() / "Downloads"
 
 
@@ -146,10 +172,7 @@ def hand_over(context, chromium: bool) -> None:
 
 def save_download(download) -> None:
     folder = downloads_folder()
-    name = Path(download.suggested_filename)
-    target, n = folder / name.name, 1
-    while target.exists():
-        target, n = folder / f"{name.stem} ({n}){name.suffix}", n + 1
+    target = cookie_files.free_name(folder, download.suggested_filename)
     try:
         download.save_as(target)
     except Exception as exc:  # noqa: BLE001 - a cancelled download, or a full disk
@@ -229,7 +252,7 @@ class Opening:
             raise Shared(
                 f"{other['name']} was opened from this IP before, and is an account of the same "
                 "site. Ask the proxy for a new IP, or let the two share it",
-                found.ip,
+                {"ip": found.ip, "country": country, "city": found.city},
             )
         self.event = event
 
@@ -260,13 +283,70 @@ class Opening:
             print(f"history not written: {exc}", file=sys.stderr)
 
 
+def _tidy(folder: Path) -> None:
+    """Remove what was asked of an earlier browser, and finish what a crash cut short."""
+    for left in ("stop", EXPORT, EXPORTED):
+        (folder / left).unlink(missing_ok=True)
+    copies.settle(folder)
+
+
+class Cookies:
+    """The open browser's cookies: their fingerprints, kept up to date, and a file of them
+    when the app asks for one."""
+
+    def __init__(self, context, store: Store, profile: Profile):
+        self.context, self.store, self.profile = context, store, profile
+        self.folder = store.profile_dir(profile.id)
+        self.due = 0.0
+
+    def beat(self) -> None:
+        if (request := self.folder / EXPORT).exists():
+            self._export(request)
+        if time.monotonic() > self.due:
+            self.remember()
+
+    def remember(self) -> None:
+        self.due = time.monotonic() + MARKING
+        try:
+            cookie_files.remember(self.folder, self.context.cookies())
+        except Exception as exc:  # noqa: BLE001 - the browser is closing, or a file is in use
+            print(f"cookies not marked: {type(exc).__name__}", file=sys.stderr)
+
+    def last(self, stop: Path) -> None:
+        if stop.exists():  # else the browser is gone, and its cookies with it
+            self.remember()
+
+    def _export(self, request: Path) -> None:
+        try:
+            asked = json.loads(request.read_text(encoding="utf-8"))
+            request.unlink()
+        except (OSError, ValueError):
+            return  # half written: the next step reads it
+        try:
+            found = self.context.cookies()
+            file = cookie_files.save(downloads_folder(), self.profile.name, found)
+            answer = {"file": str(file), "count": len(found)}
+        except Exception as exc:  # noqa: BLE001 - told to the person who asked
+            answer = {"error": getattr(exc, "strerror", None) or type(exc).__name__}
+        # Whatever fails from here on is no reason to take the browser away.
+        if "file" in answer:
+            self.remember()  # before the answer: the file may be given to another at once
+            try:
+                self.store.note(self.profile.id, "cookies-saved", count=len(found))
+            except sqlite3.Error as exc:
+                print(f"export not noted: {type(exc).__name__}", file=sys.stderr)
+        try:
+            copies.patiently(lambda: _write(self.folder / EXPORTED, {**asked, **answer}))
+        except OSError as exc:
+            print(f"export not told: {type(exc).__name__}", file=sys.stderr)
+
+
 def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> int:
     store = Store(root)
     profile = store.get(profile_id)
     folder = store.profile_dir(profile_id)
     status, stop = folder / "status.json", folder / "stop"
-    stop.unlink(missing_ok=True)
-    copies.settle(folder)
+    _tidy(folder)
     os.environ["STEALTHMAVEN_HOME"] = str(root)
     os.environ.pop("STEALTHMAVEN_PROXY", None)
 
@@ -286,7 +366,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         _write(status, {"state": "moved", "error": exc.args[0], "country": exc.args[1]})
         return EXIT_MOVED
     except Shared as exc:
-        _write(status, {"state": "shared", "error": exc.args[0], "ip": exc.args[1]})
+        _write(status, {"state": "shared", "error": exc.args[0], **exc.args[1]})
         return EXIT_SHARED
     except Exception as exc:  # noqa: BLE001 - the message goes back to the window
         _write(status, {"state": "failed", "error": str(exc)[:500]})
@@ -332,7 +412,9 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         )
         if not cdp:  # a script opens its own pages
             open_site(browser.context, opening.profile.site)  # the one that was checked
-        wait_until_closed(browser.context, stop, beat=opening.beat)
+        jar = Cookies(browser.context, store, profile)
+        wait_until_closed(browser.context, stop, beat=lambda: (opening.beat(), jar.beat()))
+        jar.last(stop)
     saving = {"state": "saving"}
     why = copies.after_close(folder, store.settings()["copies"], lambda: _write(status, saving))
     if why:

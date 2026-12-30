@@ -1,6 +1,6 @@
 import {
   api, queued, unqueue, expected, el, country, COUNTRIES, BROWSERS, isSocks, canChangeIp, proxyName, ago,
-  freshCheck, seen, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
+  freshCheck, checkedOpen, seen, sure, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
 } from "./lib.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -16,7 +16,7 @@ let profiles = [];
 let shown = ""; // what the last drawing was made of
 let loginSaved = true;
 let engines = {};
-let view = ""; // first | list | form | settings; empty until the first answer
+let view = ""; // first | list | connections | form | settings; empty until the first answer
 let folder = "";
 let query = "";
 let kind = "all";
@@ -31,6 +31,8 @@ let past = {}; // {id, at, events, more, error}: the history of the selected pro
 let allPast = false;
 let prior = {}; // {id, key, events, before, error}: what came before the ban of the selected profile
 let copying = null; // {when, size, full}: the settings of copies, once they are read
+let onlyWrong = null; // whether Connections shows problems only; null until it is chosen
+let lanes = PAGE; // how many of its IPs are drawn
 const marked = new Set();
 const busy = new Map(); // profile id -> what is being done with it
 let form = { ...EMPTY };
@@ -54,7 +56,7 @@ function draw() {
   $("#app").classList.toggle("wide", view !== "list" || !selected);
   $("#app").classList.toggle("open", open);
   $("#nav").replaceChildren(...sections());
-  $("#main").replaceChildren(...{ first, list, form: formView, settings }[view]());
+  $("#main").replaceChildren(...{ first, list, connections, form: formView, settings }[view]());
   $("#side").replaceChildren(...(view === "list" && selected ? side(byId(selected)) : []));
   if (!key || document.activeElement === had) return;
   const now = document.querySelector(`[data-k="${CSS.escape(key)}"]`);
@@ -77,6 +79,7 @@ const go = (to) => () => {
   open = menu = false;
   if (to !== "form") form = { ...EMPTY };
   if (to === "settings") copying = null;
+  if (to === "connections") { onlyWrong = null; lanes = PAGE; }
   scrollTo(0, 0);
   draw();
   if (document.activeElement === document.body) focusOn("title");
@@ -94,6 +97,7 @@ function sections() {
     }, el("span", {}, name), el("span", {}, String(profiles.filter((p) => !value || p.folder === value).length)));
   return [
     item("All profiles", ""), ...folders.map((f) => item(f, f)), el("hr"),
+    button("Connections", go("connections"), { "data-k": "connections", "aria-current": view === "connections" ? "true" : null }),
     button("Settings", go("settings"), { "data-k": "settings", "aria-current": view === "settings" ? "true" : null }),
   ];
 }
@@ -126,8 +130,9 @@ function marks(p) {
   const running = p.status.state === "running";
   const wrong = wrongWith(p);
   const at = wrong ? wrong.at : null;
-  const known = seen(p) ? "good" : "unknown";
-  const two = at === 0 ? ["bad", "unknown"] : at === 1 ? ["good", "bad"] : [known, known];
+  const later = checkedOpen(p); // what it says of an open browser goes before its start
+  const known = seen(p) && later?.ok !== false ? "good" : "unknown";
+  const two = at === 0 ? ["bad", "unknown"] : at === 1 || later?.warning ? ["good", "bad"] : [known, known];
   const same = seen(p) && p.check?.os === wantedOs(p);
   const system = at === 2 ? "bad" : same ? "good" : "unknown";
   const own = at === 3 || (running && p.shared && !p.shared.kept) ? "bad" : seen(p)?.ip && !p.shared ? "good" : "unknown";
@@ -194,6 +199,12 @@ function action(p, where) {
 }
 
 function choose(p) {
+  if (view !== "list") { // Connections may show one that a search or a group hides
+    folder = query = "";
+    kind = "all";
+    view = "list";
+    scrollTo(0, 0);
+  }
   selected = p.id;
   open = true;
   menu = false;
@@ -322,6 +333,89 @@ function table(rows, found) {
     })));
 }
 
+// Which account goes out through which IP
+
+/** Whether the person let one of the two share this IP with the other. */
+const allowed = (a, b) => a.shares.includes(`${b.id} ${a.exit.net}`) || b.shares.includes(`${a.id} ${b.exit.net}`);
+
+/**
+ * The accounts of one site among those on one IP: { site, ps, wrong }, or null when each is
+ * of another site. `wrong` says that one still in use is there with one it may not share with.
+ */
+function meeting(ps) {
+  let found = null;
+  for (const site of new Set(ps.map((p) => p.exit?.site).filter(Boolean))) {
+    const own = ps.filter((p) => p.exit.site === site);
+    if (own.length < 2) continue;
+    const wrong = own.some((a, i) => own.slice(i + 1).some((b) => !(a.banned && b.banned) && !allowed(a, b)));
+    if (!found || wrong) found = { site, ps: own, wrong };
+    if (wrong) break;
+  }
+  return found;
+}
+
+/** One whose present IP had an account of its site before, which may be elsewhere by now. */
+const follower = (ps) => ps.find((p) => !p.banned && p.shared && !p.shared.kept);
+const laneWrong = (ps) => ps.some(needsYou) || !!meeting(ps)?.wrong || !!follower(ps);
+/** Whether each account's exit was just seen, and no other one of its site is or was there. */
+const laneGood = (ps) => ps.every((p) => p.site && !p.banned && sure(p) && !p.shared) && !meeting(ps);
+
+/** What the accounts on one IP mean to each other: [text, whether it is wrong], or null. */
+function together(ps) {
+  const met = meeting(ps);
+  if (met?.wrong) return [`${met.ps.length} accounts of ${met.site} on one IP. The site could connect them. Checked again at start.`, true];
+  const late = follower(ps);
+  if (late) return [`${late.shared.name}, of the same site as ${late.name}, was on this IP: ${ago(late.shared.at)}.`, true];
+  if (ps.length < 2) return null;
+  if (met) return [met.ps.every((p) => p.banned) ? `Accounts of ${met.site}, all marked as banned.` : `Accounts of ${met.site}, as you allowed.`];
+  return [ps.some((p) => !p.site) ? `${ps.length} accounts. Add their sites to be told when two are of one site.` : `${ps.length} accounts, each of another site.`];
+}
+
+function lane(ps, name, more, note) {
+  const how = laneWrong(ps) ? "bad" : laneGood(ps) ? "good" : "";
+  return el("section", { class: `lane ${how}`, "aria-label": name },
+    el("div", { class: "exit" }, el("b", {}, name), more.filter(Boolean).map((text) => el("span", { class: "sub" }, text)),
+      note ? el("span", { class: note[1] ? "state bad" : "sub" }, note[0]) : null),
+    el("ul", {}, ps.map((p) => el("li", {},
+      el("span", {}, nameButton(p, "lane-name"), p.site ? el("span", { class: "sub" }, p.site) : null),
+      el("span", {}, state(p)), action(p, "lane")))));
+}
+
+function connections() {
+  const byNet = new Map();
+  const unknown = [];
+  for (const p of profiles) {
+    if (!p.exit) unknown.push(p);
+    else byNet.set(p.exit.net, [...(byNet.get(p.exit.net) || []), p]);
+  }
+  const wrong = [...byNet.values()].filter(laneWrong);
+  const bad = new Set(wrong);
+  const all = [...byNet.values()].sort((a, b) => bad.has(b) - bad.has(a) || b.length - a.length);
+  const lost = unknown.filter(needsYou);
+  const quiet = unknown.filter((p) => !needsYou(p));
+  const many = profiles.length > PAGE && wrong.length + lost.length > 0;
+  const only = onlyWrong ?? many;
+  const found = only ? wrong : all;
+  const groups = [lost, only ? [] : quiet].filter((ps) => ps.length);
+  const most = Math.max(found.length, ...groups.map((ps) => ps.length));
+  const show = (name, value) => button(name, () => { onlyWrong = value; lanes = PAGE; draw(); }, { "data-k": `lanes:${value}`, "aria-pressed": String(only === value) });
+  return [
+    el("div", { class: "top" }, title("Connections")),
+    el("p", { class: "note" }, "Which account goes out through which IP, as last seen. One account per IP is the safe picture. Red: two accounts of one site, or a profile that needs you. Green: seen within the hour, and no other account of its site is there."),
+    el("div", { class: "bar" }, el("div", { class: "pick", role: "group", "aria-label": "Show" },
+      show("All", false), show(`Problems ${wrong.length + lost.length}`, true))),
+    ...found.slice(0, lanes).map((ps) => {
+      const last = ps.reduce((a, b) => (b.exit.at > a.exit.at ? b : a)).exit;
+      const place = last.city || (last.country ? country(last.country) : "Place not known");
+      return lane(ps, place, [last.city && last.country && country(last.country), last.ip, `Seen: ${ago(last.at)}`], together(ps));
+    }),
+    ...groups.map((ps) => lane(ps.slice(0, lanes), "IP not known",
+      [ps === lost ? "Each says what is wrong" : "Not opened or checked yet, or a SOCKS5 proxy", ps.length > lanes && `${lanes} of ${ps.length} are shown`])),
+    most > lanes ? button(`Show ${Math.min(PAGE, most - lanes)} more`, () => { lanes += PAGE; draw(); }, { "data-k": "more-lanes" }) : null,
+    most ? null : el("div", { class: "empty" }, only ? "No problems found." : "No profiles yet."),
+  ].filter(Boolean);
+}
+
 // The selected profile
 
 function side(p) {
@@ -356,6 +450,7 @@ function side(p) {
           ? el("div", {},
               item("Check the proxy", () => check(p), busy.has(p.id) || isSocks(p), isSocks(p) ? "A SOCKS5 proxy cannot be checked" : "Wait a moment"),
               item("Import cookies", () => importCookies(p)),
+              item("Export cookies", () => exportCookies(p), p.status.state !== "running" || busy.has(p.id), "Start the profile first: only its browser can read them"),
               item("Change IP", () => askNewIp(p), !canChangeIp(p) || busy.has(p.id), "This proxy has one IP only"),
               p.pinned_country && !p.country ? item("Forget the country", () => askForget(p)) : null,
               item("Duplicate", () => duplicate(p)),
@@ -423,6 +518,8 @@ function told(e, before, now) {
   if (e.kind === "new-ip") return ["Asked for a new IP"];
   if (e.kind === "kept") return ["Allowed to share an IP", e.ip];
   if (e.kind === "cookies") return ["Cookies imported", String(e.count)];
+  if (e.kind === "same-cookies") return [`Given the same cookies as ${e.other || "a deleted profile"}`, e.domain];
+  if (e.kind === "cookies-saved") return ["Cookies saved to a file", String(e.count)];
   if (e.kind === "no-copy") return ["No copy made at close", e.why];
   if (e.kind === "restored") return ["Went back to a copy", `made: ${ago(e.copied)}` + (e.unread ? `; files of before that could not be read and kept: ${e.unread}` : "")];
   if (e.kind === "banned") return e.day ? ["Marked as banned", `on ${dayOf(e.day)}`] : ["Ban mark removed"];
@@ -512,7 +609,7 @@ function changesIn({ events, before }) {
     } else if (e.kind === "changed") {
       const seen = e.fields.filter((f) => NOTICED.includes(f));
       if (seen.length) say(...told({ ...e, fields: seen }));
-    } else if (["kept", "country", "cookies", "restored"].includes(e.kind)) say(...told(e));
+    } else if (["kept", "country", "cookies", "same-cookies", "restored"].includes(e.kind)) say(...told(e));
   }
   return rows;
 }
@@ -650,16 +747,35 @@ const newIp = (p) =>
 
 function importCookies(p) {
   const input = el("input", { type: "file", accept: ".json,.txt" });
-  input.addEventListener("change", async () => {
+  const send = async (text, anyway) => {
     try {
-      const r = await api("POST", `profiles/${p.id}/cookies`, { text: await input.files[0].text() });
+      const r = await api("POST", `profiles/${p.id}/cookies`, { text, anyway });
       toast(`${p.name}: ${r.queued} cookies, in use ${r.applies}`);
+      await refresh(true);
     } catch (e) {
-      toast(e.message);
+      if (e.same) askSame(p.name, e.same, () => send(text, true));
+      else toast(e.message);
     }
+  };
+  input.addEventListener("change", async () => {
+    let text;
+    try {
+      text = await input.files[0].text();
+    } catch {
+      return toast(`${input.files[0].name} could not be read`);
+    }
+    send(text, false);
   });
   input.click();
 }
+
+const haveSame = (same) => `${same.name} has the same cookies of ${same.domain}`;
+
+const exportCookies = (p) =>
+  during(p, { what: "Saving the cookies" }, async () => {
+    const r = await api("POST", `profiles/${p.id}/export-cookies`);
+    toast(`${count(r.count, "cookie")} saved: ${r.file}. Who has this file has the account's logins`);
+  });
 
 // Questions
 
@@ -714,6 +830,13 @@ function askShare(p) {
 function askAnySystem(p) {
   ask("Allow any system?", el("p", {}, `${p.name} will open whatever system its exit runs. The IP stays as it is.`),
     "Allow any system", () => during(p, { what: "Saving" }, () => api("PATCH", `profiles/${p.id}`, { exit_os: "" })));
+}
+
+function askSame(name, same, does) {
+  ask("Import the same cookies?", el("div", {},
+    el("p", {}, `${same.name} has the same cookies of ${same.domain}. The site could take the two profiles for one browser, and a ban of one can reach the other.${same.banned ? ` ${same.name} is marked as banned.` : ""}`),
+    el("p", {}, `If the account moves to ${name}, delete ${same.name} first.`)),
+  "Import anyway", does, true);
 }
 
 function askDelete(chosen) {
@@ -1003,7 +1126,7 @@ async function saveSeveral() {
   $("[aria-invalid=true]")?.focus();
 }
 
-async function save(openIt) {
+async function save(openIt, anyway = false) {
   if (saving) return;
   const mine = form;
   const name = form.name.trim();
@@ -1023,13 +1146,15 @@ async function save(openIt) {
       made = await api("POST", "profiles", body);
       if (cookies.trim()) {
         try {
-          await api("POST", `profiles/${made.id}/cookies`, { text: cookies });
+          await api("POST", `profiles/${made.id}/cookies`, { text: cookies, anyway });
         } catch (e) {
           advanced = true;
           try {
             await api("DELETE", `profiles/${made.id}`); // made a moment ago, holds nothing
           } catch {
-            e.message += `. ${name} was created without them: delete it, or add the cookies there`;
+            const why = e.same ? haveSame(e.same) : e.message;
+            e.message = `${why}. ${name} was created without them: delete it, or add the cookies there`;
+            e.same = null; // there is nothing left to ask: the name is taken
           }
           throw Object.assign(e, { field: "cookies" });
         }
@@ -1051,8 +1176,12 @@ async function save(openIt) {
     if (openIt && byId(selected)) start(byId(selected));
   } catch (e) {
     saving = false;
-    if (form !== mine || view !== "form") return toast(`${name} is not saved: ${e.message}`);
+    if (form !== mine || view !== "form") return toast(`${name} is not saved: ${e.same ? haveSame(e.same) : e.message}`);
     trouble = e.field ? { field: e.field, text: e.message } : blamed(e.message);
+    if (e.same) {
+      trouble = { field: "cookies", text: haveSame(e.same) };
+      askSame(name, e.same, () => save(openIt, true));
+    }
     if (["engine", "cookies"].includes(trouble.field)) advanced = true;
     draw();
     $("[aria-invalid=true]")?.focus();
@@ -1225,7 +1354,7 @@ const settings = () => [
 
 /** Redraws the list, and leaves a form the person is filling in alone. */
 function drawList() {
-  if (view === "list") draw();
+  if (view === "list" || view === "connections") draw();
 }
 
 async function refresh(always) {
