@@ -85,6 +85,8 @@ button.name:hover { text-decoration: underline; }
 .state.wait { color: var(--soft); }
 .badge { background: var(--tint); color: var(--on-tint); font-weight: 600; border-radius: 20px; padding: 3px 10px; margin-right: 8px; }
 .selected .badge { background: var(--panel); }
+.past { list-style: none; margin: 0 0 8px; padding: 0; }
+.past li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .empty { background: var(--panel); border-radius: 12px; padding: 32px; text-align: center; }
 
 aside { background: var(--panel); border-left: 1px solid var(--line); padding: 20px; }

@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import history
 from .keystore import Secrets, nodemaven_login
 from .store import Store
 
@@ -19,6 +20,8 @@ START_TIMEOUT = 120.0
 #: For the first start on a machine, which downloads the browser.
 INSTALL_TIMEOUT = 3600.0
 CANCELLED = "the start was cancelled"
+#: How a start ends without a browser.
+ENDED = ("failed", "moved", "shared")
 
 
 def born(pid: int) -> str:
@@ -116,14 +119,24 @@ class Runner:
         with self._locks:
             if not lock.exists():
                 return stopped
-            if not self._owner(lock):
-                lock.unlink(missing_ok=True)  # left behind by a crash
-                status.unlink(missing_ok=True)
+            if not self._owner(lock) and self._clear(profile_id):
                 return stopped
         try:
             return json.loads(status.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {"state": "starting"}
+
+    def _clear(self, profile_id: str) -> bool:
+        """Remove what a crash left behind. False when the profile has an owner after all:
+        another copy of the app may have cleared it and started it since it was looked at."""
+        lock, status, _ = self._paths(profile_id)
+        with self.store.alone() as conn:
+            if self._owner(lock):
+                return False
+            history.drop_unopened(conn, profile_id)
+            status.unlink(missing_ok=True)
+            lock.unlink(missing_ok=True)  # the last: from here on a start may come
+        return True
 
     def _env(self, profile_id: str) -> dict[str, str]:
         profile = self.store.get(profile_id)
@@ -152,7 +165,7 @@ class Runner:
             self._starts[profile_id] = this
         state = self._start(profile_id, timeout, cdp)
         if state["state"] != "running" and state.get("error") != CANCELLED:
-            why = {k: state[k] for k in ("error", "country") if k in state}
+            why = {k: state[k] for k in ("error", "country", "ip") if k in state}
             with self._locks:
                 if self._starts.get(profile_id) is this:
                     self._failures[profile_id] = {**why, "reason": state["state"]}
@@ -175,12 +188,14 @@ class Runner:
         proc = None
         try:
             proc = self._spawn(profile_id, cdp)
-            with self._locks:
+            with self._locks, self.store.alone():  # half written it looks left behind
                 owner = {"pid": proc.pid, "born": born(proc.pid)}
                 lock.write_text(json.dumps(owner), encoding="utf-8")
         except BaseException:
             if proc:
                 proc.kill()
+                proc.wait(10)
+                self.store.drop_unopened(profile_id)
             lock.unlink(missing_ok=True)
             raise
         self._procs[profile_id] = proc
@@ -191,7 +206,7 @@ class Runner:
             if (state["state"] == "installing") != installing:
                 installing = not installing
                 deadline = time.monotonic() + (INSTALL_TIMEOUT if installing else timeout)
-            if state["state"] in ("running", "failed", "moved"):
+            if state["state"] in ("running", *ENDED):
                 if state["state"] != "running":
                     proc.wait(10)
                 return state
@@ -210,7 +225,7 @@ class Runner:
             state = json.loads(status.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
-        if state.get("state") in ("failed", "moved"):
+        if state.get("state") in ENDED:
             return state
         if profile_id not in self._procs:
             return {"state": "failed", "error": CANCELLED}

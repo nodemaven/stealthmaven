@@ -148,16 +148,21 @@ export const expected = (p) => p.pinned_country || (p.proxy_kind === "nodemaven"
 /** Where the profile's exit was last seen: running now, or in a check that still counts. */
 export function seen(p) {
   const s = p.status;
+  const later = s.state === "running" && p.check?.ok && p.check.at > s.started ? p.check : null;
+  if (later) return later;
   if (s.state === "running") return s.exit_country ? { country: s.exit_country, city: s.exit_city, ip: s.ip } : null;
   const c = freshCheck(p);
   return c && c.ok ? c : null;
 }
 
+/** The IP a start would go out through, as far as it is known. */
+export const presentIp = (p) => (p.status.reason === "shared" ? p.status.ip : seen(p)?.ip) || "";
+
 /**
  * What stands between the person and a safe start, or null. `at` is the failed check: 0 the
- * proxy, 1 the location, 2 the system, null none. `other` is a second way out. `fix` names
- * what helps: "ip" another IP, "keep" accept the country, "login" the NodeMaven login, "edit" the profile, "check" ask again,
- * "retry" start again.
+ * proxy, 1 the location, 2 the system, 3 that the IP is its own, null none. `other` is a
+ * second way out. `fix` names what helps: "ip" another IP, "keep" accept the country,
+ * "login" the NodeMaven login, "edit" the profile, "check" ask again, "retry" start again.
  */
 export function problem(p, loginSaved) {
   const s = p.status;
@@ -193,6 +198,14 @@ export function problem(p, loginSaved) {
   if (s.reason === "system" && wantedOs(p)) {
     return { at: 2, text: `No ${systemName(wantedOs(p))} IP yet`, why: s.error, fix: "ip" };
   }
+  if (p.shared && !p.shared.kept && presentIp(p)) {
+    return {
+      at: 3,
+      text: `Same IP as ${p.shared.name}`,
+      why: `That account was opened from it: ${ago(p.shared.at)}. ${p.site} could connect the two.`,
+      fix: canChangeIp(p) ? "ip" : "edit",
+    };
+  }
   if (s.reason === "failed") {
     if (/\b(407|402)\b/.test(s.error)) return proxyProblem(p, s.error);
     return { at: null, text: "Did not start", why: s.error, fix: "retry" };
@@ -212,7 +225,7 @@ function proxyProblem(p, error) {
   return { at: 0, text: "Proxy does not answer", why: error, fix: "check", other: canChangeIp(p) ? "ip" : null };
 }
 
-// A profile list: a header row with any of name, folder, tags, country, exit_os,
+// A profile list: a header row with any of name, site, folder, tags, country, exit_os,
 // proxy, engine, timezone, locale, notes. Excel separates columns with ";" in many countries: the header
 // tells. Tags are separated by ";" inside a cell.
 export function parseCsv(text) {
@@ -251,6 +264,7 @@ export function readProfiles(text, existing) {
   return rows.slice(1).map((r) => {
     const v = Object.fromEntries(head.map((h, i) => [h, (r[i] || "").trim()]));
     const body = { name: v.name, folder: v.folder || "", notes: v.notes || "" };
+    if (v.site) body.site = v.site;
     if (v.timezone) body.timezone = v.timezone;
     if (v.locale) body.locale = v.locale;
     if (v.tags) body.tags = v.tags.split(";").map((t) => t.trim()).filter(Boolean);

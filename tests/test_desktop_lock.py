@@ -111,3 +111,48 @@ def test_a_start_that_never_got_a_process_can_be_repeated(profile, monkeypatch):
     for _ in range(2):
         with pytest.raises(RuntimeError, match="no NodeMaven proxy login"):
             runner.start(p.id)
+
+
+def test_a_start_that_came_while_a_stale_lock_was_looked_at_keeps_its_lock(profile, monkeypatch):
+    store, p = profile
+    _left_behind(store, p.id, {"pid": 1, "born": "another start"})
+    slow, fast = Runner(store), Runner(store)
+    look = slow._owner
+
+    def then_the_other_starts(lock):
+        owner = look(lock)
+        if not owner:
+            monkeypatch.setattr(slow, "_owner", look)
+            fast._reserve(p.id)
+            (store.profile_dir(p.id) / "status.json").write_text('{"state": "running"}')
+        return owner
+
+    monkeypatch.setattr(slow, "_owner", then_the_other_starts)
+    assert slow.status(p.id) == {"state": "running"}
+    assert (store.profile_dir(p.id) / "running.lock").exists()
+    with pytest.raises(RuntimeError, match="already running"):
+        slow._reserve(p.id)
+
+
+def test_a_lock_being_written_does_not_look_left_behind(profile, monkeypatch, sleeper):
+    store, p = profile
+    mine, other = Runner(store), Runner(store)
+    lock = store.profile_dir(p.id) / "running.lock"
+    write, seen = type(lock).write_text, []
+
+    def half(self, text, **kw):
+        if self != lock:
+            return write(self, text, **kw)
+        write(self, "", **kw)
+        looker = threading.Thread(target=lambda: seen.append(other.status(p.id)["state"]))
+        looker.start()
+        looker.join(0.5)
+        write(self, text, **kw)
+        monkeypatch.setattr(type(lock), "write_text", write)
+        monkeypatch.setattr(mine, "stop", lambda _: looker.join())
+
+    mine._reserve(p.id)
+    monkeypatch.setattr(mine, "_spawn", lambda *_: sleeper)
+    monkeypatch.setattr(type(lock), "write_text", half)
+    mine._start(p.id, 0.1, False)
+    assert seen == ["starting"] and lock.exists()

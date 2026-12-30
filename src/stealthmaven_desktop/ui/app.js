@@ -1,13 +1,13 @@
 import {
   api, queued, unqueue, expected, el, country, COUNTRIES, BROWSERS, isSocks, canChangeIp, proxyName, ago,
-  freshCheck, seen, problem, readProfiles, SYSTEMS, systemName, wantedOs,
+  freshCheck, seen, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
 } from "./lib.js";
 
 const $ = (sel) => document.querySelector(sel);
 const PAGE = 50;
 const START_LIMIT = 10; // each browser takes several hundred MB
 const EMPTY = {
-  id: "", name: "", country: "", exit_os: "", proxy_kind: "nodemaven", proxy_url: "", folder: "",
+  id: "", name: "", site: "", country: "", exit_os: "", proxy_kind: "nodemaven", proxy_url: "", folder: "",
   engine: "patchright", tags: "", timezone: "", locale: "", notes: "", cookies: "",
 };
 
@@ -26,6 +26,8 @@ let open = false; // the panel, where it covers the list
 let menu = false;
 let allNeeds = false;
 let allDetails = false;
+let past = {}; // {id, at, events, more, error}: the history of the selected profile, as of its event `at`
+let allPast = false;
 const marked = new Set();
 const busy = new Map(); // profile id -> what is being done with it
 let form = { ...EMPTY };
@@ -107,21 +109,27 @@ const KINDS = {
   ready: ["Ready", isReady],
 };
 
-/** The checks as good, bad or unknown: proxy, location, and the system where one is asked for. Good only for what was really checked. */
+/**
+ * The checks as good, bad or unknown: proxy, location, the system where one is asked for,
+ * and for an account of a site that no other one there has its IP. Null for a check the
+ * profile has not. Good only for what was really checked.
+ */
 function marks(p) {
+  const running = p.status.state === "running";
   const wrong = wrongWith(p);
   const at = wrong ? wrong.at : null;
   const known = seen(p) ? "good" : "unknown";
   const two = at === 0 ? ["bad", "unknown"] : at === 1 ? ["good", "bad"] : [known, known];
-  if (!wantedOs(p)) return two;
   const same = seen(p) && p.check?.os === wantedOs(p);
-  return [...two, at === 2 ? "bad" : same ? "good" : "unknown"];
+  const system = at === 2 ? "bad" : same ? "good" : "unknown";
+  const own = at === 3 || (running && p.shared && !p.shared.kept) ? "bad" : seen(p)?.ip && !p.shared ? "good" : "unknown";
+  return [...two, wantedOs(p) ? system : null, p.site ? own : null];
 }
 
 const chain = (p) =>
   p.proxy_kind === "none"
     ? null
-    : el("span", { class: "chain", "aria-hidden": "true" }, marks(p).map((m) => el("i", { class: m })));
+    : el("span", { class: "chain", "aria-hidden": "true" }, marks(p).filter(Boolean).map((m) => el("i", { class: m })));
 
 function state(p) {
   const say = (text, how) => el("span", { class: `state ${how || ""}` }, text);
@@ -144,6 +152,7 @@ const a = (word) => `${/^[aeiou]/i.test(word) ? "an" : "a"} ${word}`;
 
 function fixName(p, wrong) {
   if (wrong.at === 2) return `Find ${a(systemName(wantedOs(p)))} IP`;
+  if (wrong.at === 3) return wrong.fix === "ip" ? "Give it its own IP" : "Give it another proxy";
   if (wrong.fix === "ip") {
     return wrong.at === 1 && p.country ? `Get an IP in ${country(p.country)}` : "Get a new IP";
   }
@@ -183,7 +192,7 @@ const nameButton = (p, where) => button(p.name, () => choose(p), { class: "name"
 function list() {
   const words = query.trim().toLowerCase();
   const here = profiles.filter((p) => !folder || p.folder === folder).filter((p) =>
-    !words || [p.name, p.notes, p.folder, country(p.country), ...p.tags].join("\n").toLowerCase().includes(words));
+    !words || [p.name, p.site, p.notes, p.folder, country(p.country), ...p.tags].join("\n").toLowerCase().includes(words));
   const found = here.filter(KINDS[kind][1]);
   if (byLast) found.sort((a, b) => b.last_used - a.last_used);
   const pages = Math.max(1, Math.ceil(found.length / PAGE));
@@ -194,7 +203,7 @@ function list() {
     el("div", { class: "top" },
       title(folder || "All profiles"),
       el("input", {
-        type: "search", "data-k": "search", "aria-label": "Search profiles", placeholder: "Search name, tag, country",
+        type: "search", "data-k": "search", "aria-label": "Search profiles", placeholder: "Search name, site, country",
         value: query, oninput: (e) => { query = e.target.value; page = 0; draw(); },
       }),
       button("New profile", newProfile, { "data-k": "new" })),
@@ -291,7 +300,7 @@ function table(rows, found) {
           type: "checkbox", "data-k": `mark:${p.id}`, "aria-label": `Select ${p.name}`, checked: marked.has(p.id),
           onchange: () => { marked.has(p.id) ? marked.delete(p.id) : marked.add(p.id); draw(); },
         })),
-        el("td", {}, nameButton(p, "name"), p.tags.length ? el("span", { class: "sub" }, p.tags.join(", ")) : null),
+        el("td", {}, nameButton(p, "name"), p.site || p.tags.length ? el("span", { class: "sub" }, [p.site, ...p.tags].filter(Boolean).join(", ")) : null),
         el("td", {}, (at && at.city) || place, at && at.city ? el("span", { class: "sub" }, place) : null),
         el("td", {}, chain(p), state(p)),
         el("td", { class: "when" }, ago(p.last_used)),
@@ -314,6 +323,7 @@ function side(p) {
     if (wrong.at === 0) buttons.push(button("Start", () => start(p), { "data-k": "try" }));
     if (wrong.at === 1 && wrong.fix === "ip") buttons.push(button(`Keep ${country(wrong.to)}`, () => askKeep(p, wrong)));
     if (wrong.at === 2) buttons.push(button("Allow any system", () => askAnySystem(p)));
+    if (wrong.at === 3) buttons.push(button("Share this IP", () => askShare(p)));
     if (wrong.other === "ip") buttons.push(button("Get a new IP", () => askNewIp(p)));
   }
   const item = (text, does, off, why) => button(text, () => { menu = false; draw(); does(); }, { disabled: off, title: off ? why : null });
@@ -344,6 +354,7 @@ function side(p) {
       [["Simple", false], ["All", true]].map(([name, value]) =>
         button(name, () => { allDetails = value; draw(); }, { "data-k": `details:${value}`, "aria-pressed": String(allDetails === value) }))),
     el("dl", {},
+      detail("Site", p.site),
       detail("Proxy", proxyName(p)),
       p.proxy_kind === "nodemaven" ? detail("Country", country(p.country)) : [],
       detail("Opens only in", expected(p) && country(expected(p))),
@@ -358,7 +369,84 @@ function side(p) {
             detail("Created", ago(p.created)),
           ].flat()
         : []),
+    el("h3", {}, "History"), ...historyOf(p),
   ].filter(Boolean);
+}
+
+// What happened to the profile
+
+const FIELDS = {
+  name: "name", site: "site", folder: "group", tags: "tags", notes: "notes", engine: "browser", proxy_kind: "proxy",
+  proxy_url: "proxy", country: "country", exit_os: "system at the exit", timezone: "time zone", locale: "language",
+};
+
+function lasted(e) {
+  if (!e.until) return "";
+  const minutes = Math.round((e.until - e.at) / 60);
+  return minutes < 1 ? "under a minute" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+const place = (e) => [e.city, e.country && country(e.country)].filter(Boolean).join(", ");
+
+/** An event in words: what happened, and a second line. `before` is the opening before it. */
+function told(e, before, now) {
+  const how = now === "running" ? "open now" : lasted(e);
+  if (e.kind === "ip") return [place(e) ? `New IP while open, ${place(e)}` : "New IP while open", [e.ip, how].filter(Boolean).join(", ")];
+  if (e.kind === "opened") {
+    if (!e.up) return [now === "stopped" ? "Did not open" : "Opening", e.ip];
+    const moved = before && before.ip && e.ip && before.ip !== e.ip;
+    return [place(e) ? `Opened from ${place(e)}` : "Opened", [e.ip, moved && "another IP than before", how].filter(Boolean).join(", ")];
+  }
+  if (e.kind === "changed") return ["Settings changed", [...new Set(e.fields.map((f) => FIELDS[f] || f))].join(", ")];
+  if (e.kind === "moved") return ["Not opened: another country", [country(e.country), e.ip].join(", ")];
+  if (e.kind === "shared") return [`Not opened: same IP as ${e.other || "a deleted profile"}`, e.ip];
+  if (e.kind === "new-ip") return ["Asked for a new IP"];
+  if (e.kind === "kept") return ["Allowed to share an IP", e.ip];
+  if (e.kind === "country") return e.country ? [`${country(e.country)} accepted`] : ["Country forgotten"];
+  return [e.kind];
+}
+
+function historyOf(p) {
+  if (past.id !== p.id || past.at !== p.last_event) loadPast(p);
+  const events = past.id === p.id ? past.events : null;
+  const failed = past.id === p.id && past.error
+    ? el("p", { class: "sub" }, `The history could not be read: ${past.error} `, button("Try again", () => loadPast(p), { class: "plain", "data-k": "retry-past" }))
+    : null;
+  if (!events) return [failed || el("p", { class: "sub" }, "Loading")];
+  if (!events.length) return [el("p", { class: "sub" }, "Nothing yet. Every opening and its IP will be here.")];
+  const rows = allPast ? events : events.slice(0, 5);
+  return [
+    failed,
+    el("ul", { class: "past" }, rows.map((e) => {
+      const before = events.find((other) => other.id < e.id && (other.kind === "opened" || other.kind === "ip") && other.up);
+      const last = e === events.find((other) => other.kind === "opened" || other.kind === "ip");
+      const [what, more] = told(e, before, last ? p.status.state : "stopped");
+      return el("li", {}, el("span", {}, what), el("span", { class: "sub" }, [ago(e.at), more].filter(Boolean).join(" · ")));
+    })),
+    events.length > 5
+      ? button(allPast ? "Show fewer" : `Show ${events.length - 5} more`, () => { allPast = !allPast; draw(); }, { class: "plain", "data-k": "all-past" })
+      : null,
+    allPast && past.more ? button("Show older", () => loadPast(p, events.at(-1).id), { class: "plain", "data-k": "older-past" }) : null,
+  ];
+}
+
+/** Read the newest events of the profile, or with `before` the page of those older than it. */
+async function loadPast(p, before) {
+  const { events, more } = past.id === p.id ? past : {}; // what is here stays until the rest comes
+  const mine = (past = { id: p.id, at: p.last_event, events, more });
+  try {
+    const got = await api("GET", `profiles/${p.id}/history${before ? `?before=${before}` : ""}`);
+    if (before) mine.events = [...events, ...got.events];
+    else {
+      const older = got.more && events ? events.filter((e) => e.id < got.events.at(-1).id) : [];
+      mine.events = [...got.events, ...older];
+      if (older.length) got.more = more;
+    }
+    mine.more = got.more;
+  } catch (e) {
+    mine.error = e.message;
+  }
+  if (past === mine) drawList();
 }
 
 const alert = (title, text, role) => el("div", { class: "alert", role }, el("b", {}, title), el("p", {}, text));
@@ -367,12 +455,12 @@ const SAME = "Graphics, fonts and hardware are this computer's own, the same in 
 
 function checks(p, wrong, at) {
   if (p.proxy_kind === "none") {
-    return [el("p", { class: "sub" }, `No proxy. Sites see this computer's own IP: fine for one account, not for several. ${SAME}`)];
+    return [wrong && wrong.at === 3 ? alert(wrong.text, wrong.why) : null, el("p", { class: "sub" }, `No proxy. Sites see this computer's own IP: fine for one account, not for several. ${SAME}`)];
   }
   const check = freshCheck(p);
   const running = p.status.state === "running";
   const later = isSocks(p) ? "A SOCKS5 proxy cannot be checked" : "Not checked yet";
-  const [proxy, place, system] = marks(p);
+  const [proxy, place, system, own] = marks(p);
   const os = at && p.check?.os;
   const where = at && [at.city, country(at.country)].filter(Boolean).join(", ");
   const follows = p.timezone || p.locale ? "Time zone or language is set by hand" : "Time zone and language follow it";
@@ -389,7 +477,12 @@ function checks(p, wrong, at) {
         ? row(system, "System at the exit", system === "bad" ? `${wrong.text}. ${wrong.why}`
           : os ? systemName(os) : at ? "Could not be read" : proxy === "bad" ? "Checked once the proxy answers" : later)
         : null,
-      row("unknown", "Fingerprint", SAME)),
+      row("unknown", "Fingerprint", SAME),
+      row(own || "unknown", "Not shared", own === "bad" ? `Same IP as ${p.shared.name}. ${p.site} could connect the two`
+        : !own ? "Add a site to see whether another account there was opened from the same IP"
+          : p.shared ? (p.shared.kept ? `Shares its IP with ${p.shared.name}, as you allowed` : `At the last check it had the same IP as ${p.shared.name}. Checked again at start`)
+            : own === "good" ? `No other ${p.site} profile was opened from this IP in the last 30 days`
+              : proxy === "bad" ? "Checked once the proxy answers" : later)),
   ];
 }
 
@@ -510,6 +603,11 @@ function askForget(p) {
     "Forget", () => during(p, { what: "Saving" }, () => api("POST", `profiles/${p.id}/repin`)));
 }
 
+function askShare(p) {
+  ask("Share this IP?", el("p", {}, `${p.site} will see ${p.name} and ${p.shared.name} on ${presentIp(p)}. It can connect the two accounts, and a ban of one can reach the other.`),
+    "Share this IP", () => during(p, { what: "Saving" }, () => api("POST", `profiles/${p.id}/keep-ip`, { ip: presentIp(p), with: p.shared.id })));
+}
+
 function askAnySystem(p) {
   ask("Allow any system?", el("p", {}, `${p.name} will open whatever system its exit runs. The IP stays as it is.`),
     "Allow any system", () => during(p, { what: "Saving" }, () => api("PATCH", `profiles/${p.id}`, { exit_os: "" })));
@@ -604,6 +702,8 @@ function formView() {
   if (fromFile) return [...head, importView()];
   return [...head, el("form", { class: "panel", novalidate: true, onsubmit: (e) => { e.preventDefault(); save(!form.id && e.submitter?.value !== "only"); } },
     field("name", "Name", input({ maxlength: "100" })),
+    field("site", "Site", input({ placeholder: "facebook.com", autocomplete: "off", spellcheck: "false" }),
+      "Opens at start. Also used to warn you when two accounts of one site have the same IP."),
     field("proxy_kind", "Proxy", choice([["nodemaven", "NodeMaven"], ["custom", "My own proxy"], ["none", "No proxy"]], true),
       { nodemaven: "Home IP. It can change now and then, as at home. In another country the profile does not open.",
         custom: "The password goes to the system's password store, never to a file.",
@@ -638,9 +738,9 @@ function formView() {
 }
 
 /** Which field an error of the API is about. */
-function place(text) {
+function blamed(text) {
   const [, head, rest] = /^([a-z ]+): (.*)$/s.exec(text) || [];
-  const name = { name: "name", country: "country", "exit system": "exit_os", engine: "engine", "custom proxy": "proxy_url" }[head];
+  const name = { name: "name", site: "site", country: "country", "exit system": "exit_os", engine: "engine", "custom proxy": "proxy_url" }[head];
   if (name) return { field: name, text: rest[0].toUpperCase() + rest.slice(1) };
   if (text.startsWith("a profile named")) return { field: "name", text: "Another profile has this name" };
   return { field: "", text };
@@ -656,7 +756,7 @@ async function save(openIt) {
     return focusOn("name");
   }
   const { id, cookies, ...body } = form;
-  for (const k of ["folder", "timezone", "locale"]) body[k] = body[k].trim();
+  for (const k of ["folder", "site", "timezone", "locale"]) body[k] = body[k].trim();
   body.name = name;
   body.tags = form.tags.split(",").map((t) => t.trim()).filter(Boolean);
   if (body.proxy_kind !== "nodemaven") body.country = body.exit_os = "";
@@ -699,7 +799,7 @@ async function save(openIt) {
   } catch (e) {
     saving = false;
     if (form !== mine || view !== "form") return toast(`${name} is not saved: ${e.message}`);
-    trouble = e.field ? { field: e.field, text: e.message } : place(e.message);
+    trouble = e.field ? { field: e.field, text: e.message } : blamed(e.message);
     if (["engine", "cookies"].includes(trouble.field)) advanced = true;
     draw();
     $("[aria-invalid=true]")?.focus();
@@ -727,7 +827,7 @@ function importView() {
   return el("div", { class: "panel" },
     el("div", { class: "field" }, el("label", { for: "f-file" }, "File"),
       el("input", { id: "f-file", type: "file", accept: ".csv,text/csv", "data-k": "file", onchange: readFile, disabled: importing }),
-      el("small", {}, "CSV with a header row: name, and any of country, exit_os (windows or linux), proxy, folder, tags, engine, timezone, locale, notes.")),
+      el("small", {}, "CSV with a header row: name, and any of site, country, exit_os (windows or linux), proxy, folder, tags, engine, timezone, locale, notes.")),
     el("p", {}, "Nothing is created until you have seen the list."),
     trouble ? alert("Not imported", trouble.text, "alert") : null,
     file

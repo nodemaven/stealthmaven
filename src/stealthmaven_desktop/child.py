@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -23,6 +24,9 @@ from .store import Profile, Store
 #: Exit codes the runner turns into messages.
 EXIT_MOVED = 3
 EXIT_FAILED = 4
+EXIT_SHARED = 5
+#: How often a running browser is noted in the history, in seconds.
+BEAT = 300.0
 #: How long a start waits for the profile's last browser to be gone.
 CLOSING = 20.0
 #: How a start ends when another Chromium has the profile. It says so in the language of the
@@ -38,6 +42,10 @@ def at_a_screen() -> bool:
 
 class Moved(Exception):
     """The proxy exits in another country than the one the profile is pinned to."""
+
+
+class Shared(Exception):
+    """Another profile of the same site was opened from this IP before."""
 
 
 def _chromium_options(profile: Profile, cdp: bool) -> dict:
@@ -147,6 +155,17 @@ def save_download(download) -> None:
         print(f"download not saved: {type(exc).__name__}", file=sys.stderr)
 
 
+def open_site(context, site: str) -> None:
+    """Go to the profile's site, unless the last tabs came back."""
+    if not site or any(page.url not in ("", "about:blank") for page in context.pages):
+        return
+    page = context.pages[0] if context.pages else context.new_page()
+    try:
+        page.goto(f"https://{site}/", wait_until="commit", timeout=15_000)
+    except Exception as exc:  # noqa: BLE001 - the page shows it to the person
+        print(f"the site did not open: {type(exc).__name__}", file=sys.stderr)
+
+
 def app_ports(root: Path) -> set[int]:
     """Ports of this app and of every running profile, which pages must not find."""
     found = set()
@@ -165,12 +184,13 @@ def _write(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def wait_until_closed(context, stop: Path, step_ms: int = 500) -> None:
-    """Return when the browser is closed or `stop` appears.
+def wait_until_closed(context, stop: Path, step_ms: int = 500, beat=lambda: None) -> None:
+    """Return when the browser is closed or `stop` appears. `beat` is called every step.
 
     The wait has to go through the driver: a plain sleep leaves its messages unread, and
     once they pile up the browser stops loading pages for everyone connected to it."""
     while not stop.exists():
+        beat()
         try:
             context.wait_for_event("close", timeout=step_ms)
             return
@@ -179,6 +199,64 @@ def wait_until_closed(context, stop: Path, step_ms: int = 500) -> None:
             # TimeoutError of its own. Anything else means the browser went away.
             if type(exc).__name__ != "TimeoutError":
                 return
+
+
+class Opening:
+    """The start's line in the profile's history. It is written before the browser comes up,
+    so that of two accounts starting on one IP the second is told."""
+
+    def __init__(self, store: Store, profile: Profile):
+        self.store, self.profile = store, profile
+        self.event: int | None = None
+        self.told = 0.0
+
+    def accept(self, found) -> None:
+        """Refuse an exit the account must not be seen on. Called before the browser starts:
+        a restored tab would show the account from there."""
+        profile, country = self.profile, found.country.lower()
+        if moved(profile, country):
+            self.store.note(profile.id, "moved", found.ip, country=country)
+            raise Moved(
+                f"the exit is in {country}, the profile has to exit in "
+                f"{profile.expected_country}. Ask the proxy for a new IP, or "
+                "keep this country",
+                country,
+            )
+        self.store.drop_unopened(profile.id)  # an earlier attempt of this start
+        event, other = self.store.open_from(profile, found.ip, country=country, city=found.city)
+        if other:
+            raise Shared(
+                f"{other['name']} was opened from this IP before, and is an account of the same "
+                "site. Ask the proxy for a new IP, or let the two share it",
+                found.ip,
+            )
+        self.event = event
+
+    def up(self) -> None:
+        if self.event is None:  # an exit that cannot be looked up
+            self.event = self.store.note(self.profile.id, "opened")
+        self.store.mark(self.event, up=True)
+        self.told = time.monotonic()
+
+    def __enter__(self) -> Opening:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.closed()
+
+    def beat(self) -> None:
+        """Say now and then that the browser is still there: it may end without a word."""
+        if time.monotonic() - self.told > BEAT:
+            self.closed()
+
+    def closed(self) -> None:
+        if self.event is None:
+            return
+        self.told = time.monotonic()
+        try:
+            self.store.still_open(self.profile.id)
+        except sqlite3.Error as exc:  # no reason to take the browser away
+            print(f"history not written: {exc}", file=sys.stderr)
 
 
 def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> int:
@@ -192,33 +270,27 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
 
     from stealthmaven import install, launch
 
-    def same_country(found) -> None:
-        # Before the browser starts: a restored tab would show the account from there.
-        country = found.country.lower()
-        if moved(profile, country):
-            raise Moved(
-                f"the exit is in {country}, the profile has to exit in "
-                f"{profile.expected_country}. Ask the proxy for a new IP, or "
-                "keep this country",
-                country,
-            )
-
     # The first start on a machine downloads the browser, which may take many minutes.
     install.on_download = lambda running: _write(
         status, {"state": "installing" if running else "starting"}
     )
     options = launch_options(profile, os.environ.pop("SMD_PROXY_PASSWORD", ""), lookup, cdp)
-    options["accept_exit"] = same_country
+    opening = Opening(store, profile)
+    options["accept_exit"] = opening.accept
     options["hide_port"] = lambda port: port in app_ports(root)
     try:
         browser = _launch(launch, options)
     except Moved as exc:
         _write(status, {"state": "moved", "error": exc.args[0], "country": exc.args[1]})
         return EXIT_MOVED
+    except Shared as exc:
+        _write(status, {"state": "shared", "error": exc.args[0], "ip": exc.args[1]})
+        return EXIT_SHARED
     except Exception as exc:  # noqa: BLE001 - the message goes back to the window
         _write(status, {"state": "failed", "error": str(exc)[:500]})
         return EXIT_FAILED
-    with browser:
+    with opening, browser:
+        opening.up()
         if browser.screen is None:
             hand_over(browser.context, chromium=profile.family == "patchright")
         ident = browser.identity
@@ -254,7 +326,9 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
                 **({"error": cookie_error} if cookie_error else {}),
             },
         )
-        wait_until_closed(browser.context, stop)
+        if not cdp:  # a script opens its own pages
+            open_site(browser.context, opening.profile.site)  # the one that was checked
+        wait_until_closed(browser.context, stop, beat=opening.beat)
     status.unlink(missing_ok=True)
     stop.unlink(missing_ok=True)
     return 0
@@ -268,11 +342,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-lookup", action="store_true", help=argparse.SUPPRESS)
     a = parser.parse_args(argv)
     root = Path(a.root)
-    lock = Store(root).profile_dir(a.profile) / "running.lock"
+    store = Store(root)
+    lock = store.profile_dir(a.profile) / "running.lock"
     try:
         return run(root, a.profile, lookup=not a.no_lookup, cdp=a.cdp)
     finally:
-        lock.unlink(missing_ok=True)
+        try:
+            store.drop_unopened(a.profile)  # while the lock keeps the next start away
+        finally:
+            lock.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
