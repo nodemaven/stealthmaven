@@ -1,13 +1,16 @@
-# Builds ungoogled-chromium for Windows from source, unchanged: the base our own browser
-# will be patched on. Runs on GitHub's standard runners, which are free for a public
-# repository, and takes a day or more. The result is the `chromium-*` artifact.
-#
-# Two builds side by side differ in the number of compile jobs only, to learn which one
-# a 4-core, 16 GB runner finishes sooner.
+# Builds ungoogled-chromium for Windows from source: unchanged, the base of our own
+# browser, or with our patches when started by hand with `patched`. Runs on GitHub's
+# standard runners, which are free for a public repository, and takes a day or more. The
+# result is the `chromium-*` artifact.
 name: chromium
 
 on:
   workflow_dispatch:
+    inputs:
+      patched:
+        description: Put our patches (chromium/patches) on top
+        type: boolean
+        default: false
   push:
     branches: [chromium-build]
 
@@ -20,10 +23,7 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        jobs: [2, 4]
     uses: ./.github/workflows/chromium-build.yml
     with:
-      jobs: ${{ matrix.jobs }}
+      jobs: 4  # sooner than 2 on a 4-core, 16 GB runner
+      patched: ${{ inputs.patched || false }}

@@ -1,0 +1,250 @@
+Show pages only the fonts Windows comes with when there is a persona.
+
+--- a/base/persona.cc
++++ b/base/persona.cc
+@@ -3,6 +3,7 @@
+ #include "base/persona.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -23,6 +24,11 @@
+ #include "base/process/process.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "base/win/windows_version.h"
++#endif
+ 
+ namespace base {
+ 
+@@ -32,8 +38,53 @@ constexpr int kSchema = 1;
+ constexpr int kMaxCores = 1024;
+ constexpr int kMaxMemoryGb = 4096;
+ 
++// PostScript names of the fonts every edition of Windows 10 or 11 has, from
++// learn.microsoft.com/typography/fonts/windows_11_font_list. Supplemental ones,
++// which come with a language, are left out. A final * stands for any ending.
++constexpr auto kWindowsFonts = std::to_array<std::string_view>({
++    "ArialMT", "Arial-*", "Bahnschrift*", "Calibri", "Calibri-*", "Cambria",
++    "Cambria-*", "CambriaMath", "Candara", "Candara-*", "ComicSansMS",
++    "ComicSansMS-*", "Consolas", "Consolas-*", "Constantia", "Constantia-*",
++    "Corbel", "Corbel-*", "CorbelLight", "CorbelLight-*", "CourierNewPSMT",
++    "CourierNewPS-*", "Ebrima", "Ebrima-*", "FranklinGothic-Medium",
++    "FranklinGothic-MediumItalic", "Gabriola", "Gadugi", "Gadugi-*", "Georgia",
++    "Georgia-*", "HoloLensMDL2Assets", "Impact", "InkFree", "JavaneseText",
++    "LeelawadeeUI", "LeelawadeeUI-*", "LucidaConsole", "LucidaSansUnicode",
++    "MS-Gothic", "MS-PGothic", "MS-UIGothic", "MVBoli", "MalgunGothic*",
++    "Marlett", "Microsoft Himalaya", "Microsoft-Yi-Baiti", "MicrosoftJhengHei*",
++    "MicrosoftNewTaiLue", "MicrosoftNewTaiLue-*", "MicrosoftPhagsPa",
++    "MicrosoftPhagsPa-*", "MicrosoftSansSerif", "MicrosoftTaiLe",
++    "MicrosoftTaiLe-*", "MicrosoftYaHei*", "Ming-Lt-HKSCS-ExtB", "MingLiU-ExtB",
++    "MongolianBaiti", "MyanmarText", "MyanmarText-*", "NSimSun", "NirmalaUI",
++    "NirmalaUI-*", "PMingLiU-ExtB", "PalatinoLinotype-*", "SegoeMDL2Assets",
++    "SegoePrint", "SegoePrint-*", "SegoeScript", "SegoeScript-*", "SegoeUI",
++    "SegoeUI-*", "SegoeUIBlack", "SegoeUIBlack-*", "SegoeUIEmoji",
++    "SegoeUIHistoric", "SegoeUISymbol", "SimSun", "SimSun-ExtB", "Sitka*",
++    "Sylfaen", "SymbolMT", "Tahoma", "Tahoma-*", "TimesNewRomanPSMT",
++    "TimesNewRomanPS-*", "Trebuchet-*", "TrebuchetMS", "TrebuchetMS-*",
++    "Verdana", "Verdana-*", "Webdings", "Wingdings-Regular", "YuGothic-*",
++    "YuGothicUI-*",
++});
++
++// Windows 11 adds these. On Windows 10 they come with other programs.
++constexpr auto kWindows11Fonts = std::to_array<std::string_view>({
++    "Cascadia*",
++    "SegoeFluentIcons",
++    "SegoeUIVariable*",
++});
++
+ constinit Persona g_persona;
+ 
++template <size_t N>
++bool HasFont(const std::array<std::string_view, N>& fonts,
++             std::string_view postscript_name) {
++  return std::ranges::any_of(fonts, [&](std::string_view font) {
++    return font.ends_with('*')
++               ? postscript_name.starts_with(font.substr(0, font.size() - 1))
++               : postscript_name == font;
++  });
++}
++
+ // Reads a whole number from 1 to `max` into `out`. A missing one is fine and
+ // leaves `out` alone; false for anything else.
+ bool ReadNumber(const DictValue& dict,
+@@ -134,6 +185,18 @@ void InitializePersonaInChild(const CommandLine& command_line) {
+   g_persona = *persona;
+ }
+ 
++bool PersonaShowsFont(std::string_view postscript_name) {
++  if (!g_persona.active || HasFont(kWindowsFonts, postscript_name)) {
++    return true;
++  }
++#if BUILDFLAG(IS_WIN)
++  return win::GetVersion() >= win::Version::WIN11 &&
++         HasFont(kWindows11Fonts, postscript_name);
++#else
++  return false;
++#endif
++}
++
+ const Persona& GetPersona() {
+   return g_persona;
+ }
+--- a/base/persona.h
++++ b/base/persona.h
+@@ -6,6 +6,7 @@
+ #include <stdint.h>
+ 
+ #include <array>
++#include <string_view>
+ 
+ #include "base/base_export.h"
+ #include "base/memory/read_only_shared_memory_region.h"
+@@ -48,6 +49,12 @@ BASE_EXPORT void InitializePersonaInChild(const CommandLine& command_line);
+ // All zeros without a persona file.
+ BASE_EXPORT const Persona& GetPersona();
+ 
++// Whether a page may see the installed font with this PostScript name. With a
++// persona these are the fonts Windows itself comes with: the ones added since
++// tell this computer from others, the same way in every profile. A font with no
++// name is not one of them.
++BASE_EXPORT bool PersonaShowsFont(std::string_view postscript_name);
++
+ // For launching children. Invalid without a persona file.
+ BASE_EXPORT const ReadOnlySharedMemoryRegion& GetPersonaRegion();
+ 
+--- a/content/browser/font_access/font_enumeration_data_source_win.cc
++++ b/content/browser/font_access/font_enumeration_data_source_win.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/location.h"
+ #include "base/notreached.h"
++#include "base/persona.h"
+ #include "base/sequence_checker.h"
+ #include "base/threading/scoped_blocking_call.h"
+ #include "content/browser/font_access/font_enumeration_cache.h"
+@@ -223,7 +224,7 @@ blink::FontEnumerationTable FontEnumerationDataSourceWin::GetFonts(
+ 
+       std::optional<std::string> postscript_name =
+           GetFontPostScriptName(font.Get());
+-      if (!postscript_name)
++      if (!postscript_name || !base::PersonaShowsFont(*postscript_name))
+         continue;
+ 
+       bool success = fonts_seen.emplace(*postscript_name).second;
+--- a/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
++++ b/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
+@@ -33,13 +33,17 @@
+ 
+ #include <unicode/uscript.h>
+ 
++#include <array>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/persona.h"
+ #include "base/trace_event/trace_event.h"
+ #include "skia/ext/font_utils.h"
+ #include "third_party/blink/public/platform/web_font_prewarmer.h"
+@@ -403,6 +407,45 @@ static bool TypefacesHasStretchSuffix(const AtomicString& family,
+   return false;
+ }
+ 
++static bool PersonaShowsTypeface(const SkTypeface& typeface) {
++  SkString postscript_name;
++  typeface.getPostScriptName(&postscript_name);
++  return base::PersonaShowsFont(
++      std::string_view(postscript_name.c_str(), postscript_name.size()));
++}
++
++// The face closest to `wanted` that a page may see in the family of `hidden`:
++// what a computer without the hidden faces would have picked. Arial Narrow is
++// a face of Arial, so without it Arial itself stands in for it. Null when the
++// family has no such face.
++static sk_sp<SkTypeface> ClosestShownFace(const SkTypeface& hidden,
++                                          SkFontStyle wanted) {
++  SkString family;
++  hidden.getFamilyName(&family);
++  sk_sp<SkFontStyleSet> faces =
++      skia::DefaultFontMgr()->matchFamily(family.c_str());
++  sk_sp<SkTypeface> closest;
++  std::array<int, 3> least = {};
++  for (int i = 0; faces && i < faces->count(); ++i) {
++    SkFontStyle style;
++    faces->getStyle(i, &style, nullptr);
++    const std::array<int, 3> distance = {
++        std::abs(style.width() - wanted.width()),
++        std::abs(style.weight() - wanted.weight()),
++        style.slant() == wanted.slant() ? 0 : 1};
++    if (closest && distance >= least) {
++      continue;
++    }
++    // Not createTypeface(i): that can be a slant or weight Windows makes up.
++    sk_sp<SkTypeface> face = faces->matchStyle(style);
++    if (face && PersonaShowsTypeface(*face)) {
++      closest = std::move(face);
++      least = distance;
++    }
++  }
++  return closest;
++}
++
+ const FontPlatformData* FontCache::CreateFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+@@ -412,6 +455,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+ 
+   DCHECK_EQ(creation_params.CreationType(), FontFaceCreationType::kFamily);
+   sk_sp<SkTypeface> typeface;
++  SkFontStyle wanted = font_description.SkiaFontStyle();
+ 
+   std::string name;
+ 
+@@ -457,6 +501,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+         FontFaceCreationParams adjusted_params(adjusted_name);
+         FontDescription adjusted_font_description = font_description;
+         adjusted_font_description.SetWeight(variant_weight);
++        wanted = adjusted_font_description.SkiaFontStyle();
+         typeface =
+             CreateTypeface(adjusted_font_description, adjusted_params, name);
+         if (!typeface ||
+@@ -469,6 +514,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+         FontFaceCreationParams adjusted_params(adjusted_name);
+         FontDescription adjusted_font_description = font_description;
+         adjusted_font_description.SetStretch(variant_stretch);
++        wanted = adjusted_font_description.SkiaFontStyle();
+         typeface =
+             CreateTypeface(adjusted_font_description, adjusted_params, name);
+         if (!typeface ||
+@@ -481,6 +527,20 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+     }
+   }
+ 
++  // The last resort is for the browser to have some font at all, not for a page
++  // to ask for one.
++  if (alternate_font_name != AlternateFontName::kLastResort &&
++      !PersonaShowsTypeface(*typeface)) {
++    // local() names one face and not a family.
++    if (alternate_font_name == AlternateFontName::kLocalUniqueFace) {
++      return nullptr;
++    }
++    typeface = ClosestShownFace(*typeface, wanted);
++    if (!typeface) {
++      return nullptr;
++    }
++  }
++
+   bool synthetic_bold_requested =
+       (font_description.Weight() >= kBoldThreshold && !typeface->isBold()) ||
+       font_description.IsSyntheticBold();

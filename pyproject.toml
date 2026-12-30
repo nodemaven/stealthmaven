@@ -66,7 +66,7 @@ Issues = "https://github.com/nodemaven/stealthmaven/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stealthmaven = ["assets/*.svg", "assets/voices/*"]
+stealthmaven = ["assets/*.svg", "assets/voices/*", "assets/persona.*"]
 stealthmaven_desktop = ["ui/*"]
 
 [tool.pytest.ini_options]

@@ -70,9 +70,30 @@ jobs:
           assert not bad, bad
           assert "stealthmaven/assets/nodemaven-mark.svg" in names
           assert "stealthmaven/assets/voices/manifest.json" in names
+          assert "stealthmaven/assets/persona.json" in names
+          assert "stealthmaven/assets/persona.LICENSES.txt" in names
           assert "stealthmaven_desktop/ui/index.html" in names
           print(len(names), "files in", wheel)
           EOF
+
+  # Whether the browser patches still apply, without the day a build takes.
+  patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the recipe the build uses
+        run: |
+          build=.github/workflows/chromium-build.yml
+          repo=$(sed -n 's/^  RECIPE: //p' "$build")
+          commit=$(sed -n 's/^  RECIPE_COMMIT: \([0-9a-f]*\).*/\1/p' "$build")
+          git clone -q "https://github.com/$repo" "$RUNNER_TEMP/recipe"
+          cd "$RUNNER_TEMP/recipe"
+          git checkout -q "$commit"
+          git submodule update -q --init
+      - run: python3 chromium/check_patches.py "$RUNNER_TEMP/recipe"
 
   # The Windows app as people get it: a folder with python.org's signed Python in it.
   app:
@@ -123,7 +144,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [test, package, app]
+    needs: [test, package, patches, app]
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test.result }}" = success && test "${{ needs.package.result }}" = success && test "${{ needs.app.result }}" = success
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.package.result }}" = success && test "${{ needs.patches.result }}" = success && test "${{ needs.app.result }}" = success

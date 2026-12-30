@@ -1,0 +1,294 @@
+Hand one set of hardware values to every process of the browser.
+
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1810,6 +1810,8 @@ component("base") {
+       "memory/shared_memory_switch.h",
+       "metrics/histogram_shared_memory.cc",
+       "metrics/histogram_shared_memory.h",
++      "persona.cc",
++      "persona.h",
+       "process/kill.cc",
+       "process/kill.h",
+       "process/launch.cc",
+--- /dev/null
++++ b/base/persona.cc
+@@ -0,0 +1,126 @@
++// Copyright 2026 NodeMaven. MIT license.
++
++#include "base/persona.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/environment.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/memory/shared_memory_mapping.h"
++#include "base/memory/shared_memory_switch.h"
++#include "base/no_destructor.h"
++#include "base/process/process.h"
++#include "base/values.h"
++
++namespace base {
++
++namespace {
++
++constexpr int kSchema = 1;
++constexpr int kMaxCores = 1024;
++constexpr int kMaxMemoryGb = 4096;
++
++constinit Persona g_persona;
++
++// Reads a whole number from 1 to `max` into `out`. A missing one is fine and
++// leaves `out` alone; false for anything else.
++bool ReadNumber(const DictValue& dict,
++                std::string_view key,
++                int max,
++                uint32_t& out) {
++  if (!dict.contains(key)) {
++    return true;
++  }
++  const std::optional<int> value = dict.FindInt(key);
++  if (!value || *value < 1 || *value > max) {
++    return false;
++  }
++  out = static_cast<uint32_t>(*value);
++  return true;
++}
++
++std::optional<Persona> ParsePersona(const std::string& text) {
++  const std::optional<DictValue> root =
++      JSONReader::ReadDict(text, JSON_PARSE_RFC);
++  if (!root || root->FindInt("schema") != kSchema) {
++    return std::nullopt;
++  }
++  const DictValue* hardware = root->FindDict("hardware");
++  Persona persona;
++  uint32_t memory_gb = 0;
++  if (!hardware ||
++      !ReadNumber(*hardware, "cores", kMaxCores, persona.cores) ||
++      !ReadNumber(*hardware, "memory", kMaxMemoryGb, memory_gb)) {
++    return std::nullopt;
++  }
++  persona.active = 1;
++  persona.memory_mb = memory_gb * 1024;
++  return persona;
++}
++
++ReadOnlySharedMemoryRegion CreateRegion() {
++  if (!g_persona.active) {
++    return ReadOnlySharedMemoryRegion();
++  }
++  MappedReadOnlyRegion shared =
++      ReadOnlySharedMemoryRegion::Create(sizeof(Persona));
++  CHECK(shared.IsValid());
++  *shared.mapping.GetMemoryAs<Persona>() = g_persona;
++  return std::move(shared.region);
++}
++
++}  // namespace
++
++void InitializePersonaInBrowser() {
++  std::unique_ptr<Environment> environment = Environment::Create();
++  const std::optional<std::string> path =
++      environment->GetVar(kPersonaFileVariable);
++  if (!path) {
++    return;
++  }
++  environment->UnSetVar(kPersonaFileVariable);
++
++  std::string text;
++  std::optional<Persona> persona;
++  if (ReadFileToString(FilePath::FromUTF8Unsafe(*path), &text)) {
++    persona = ParsePersona(text);
++  }
++  if (!persona) {
++    LOG(ERROR) << "Cannot use the persona file " << *path;
++    Process::TerminateCurrentProcessImmediately(kPersonaExitCode);
++  }
++  g_persona = *persona;
++}
++
++void InitializePersonaInChild(const CommandLine& command_line) {
++  if (!command_line.HasSwitch(kPersonaHandle)) {
++    return;
++  }
++  auto region = shared_memory::ReadOnlySharedMemoryRegionFrom(
++      command_line.GetSwitchValueASCII(kPersonaHandle));
++  CHECK(region.has_value());
++  const ReadOnlySharedMemoryMapping mapping = region->Map();
++  const Persona* persona = mapping.GetMemoryAs<Persona>();
++  CHECK(persona);
++  g_persona = *persona;
++}
++
++const Persona& GetPersona() {
++  return g_persona;
++}
++
++const ReadOnlySharedMemoryRegion& GetPersonaRegion() {
++  static const NoDestructor<ReadOnlySharedMemoryRegion> region(CreateRegion());
++  return *region;
++}
++
++}  // namespace base
+--- /dev/null
++++ b/base/persona.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 NodeMaven. MIT license.
++
++#ifndef BASE_PERSONA_H_
++#define BASE_PERSONA_H_
++
++#include <stdint.h>
++
++#include "base/base_export.h"
++#include "base/memory/read_only_shared_memory_region.h"
++
++namespace base {
++
++class CommandLine;
++
++// The hardware this browser reports to pages in place of the computer's own.
++// One per browser: the browser process reads it from a file before it starts
++// any child, and hands it to each of them in read-only shared memory, so every
++// process has it before it runs a page's code. A field left at 0 means the
++// computer's own value.
++struct Persona {
++  // 1 when the browser was started with a persona file.
++  uint32_t active = 0;
++  // navigator.hardwareConcurrency.
++  uint32_t cores = 0;
++  // Physical memory, behind navigator.deviceMemory and the Device-Memory hint.
++  uint32_t memory_mb = 0;
++};
++
++// Names the persona file, for the browser process only.
++inline constexpr char kPersonaFileVariable[] = "STEALTHMAVEN_PERSONA";
++// The exit code when that file cannot be used.
++inline constexpr int kPersonaExitCode = 78;
++// Carries the shared memory handle to a child process.
++inline constexpr char kPersonaHandle[] = "persona-handle";
++
++// Reads the file named by kPersonaFileVariable, if there is one. A file that
++// cannot be used ends the process: going on would show the account another
++// computer. Called once, before threads that ask for the persona.
++BASE_EXPORT void InitializePersonaInBrowser();
++
++// Takes the persona from the handle on a child's command line, if there is one.
++BASE_EXPORT void InitializePersonaInChild(const CommandLine& command_line);
++
++// All zeros without a persona file.
++BASE_EXPORT const Persona& GetPersona();
++
++// For launching children. Invalid without a persona file.
++BASE_EXPORT const ReadOnlySharedMemoryRegion& GetPersonaRegion();
++
++}  // namespace base
++
++#endif  // BASE_PERSONA_H_
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -39,6 +39,7 @@
+ #include "base/metrics/field_trial.h"
+ #include "base/metrics/histogram_base.h"
+ #include "base/path_service.h"
++#include "base/persona.h"
+ #include "base/power_monitor/power_monitor.h"
+ #include "base/power_monitor/power_monitor_source.h"
+ #include "base/process/launch.h"
+@@ -652,6 +653,7 @@ NO_STACK_PROTECTOR int RunZygote(ContentMainDelegate* delegate) {
+   // Initialize pseudonymization salt from shared memory before any tracing.
+   // See https://crbug.com/40850085.
+   MaybeInitializePseudonymizationSaltFromSharedMemory(*command_line);
++  base::InitializePersonaInChild(*command_line);
+   // Salt must be initialized for all child processes launched by the browser.
+   // The browser passes the salt via shared memory at launch time.
+   CHECK(IsSaltInitialized())
+@@ -930,6 +932,8 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
+   g_fds->Set(kPseudonymizationSaltDescriptor,
+              kPseudonymizationSaltDescriptor +
+                  base::GlobalDescriptors::kBaseDescriptor);
++  g_fds->Set(kPersonaDescriptor,
++             kPersonaDescriptor + base::GlobalDescriptors::kBaseDescriptor);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OPENBSD)
+@@ -991,6 +995,9 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
+ 
+   RegisterContentSchemes(delegate_->ShouldLockSchemeRegistry());
+   ContentClientInitializer::Set(process_type, delegate_);
++  if (process_type.empty()) {
++    base::InitializePersonaInBrowser();
++  }
+ 
+   // If we are on a platform where the default allocator is overridden (e.g.
+   // with PartitionAlloc on most platforms) smoke-tests that the overriding
+@@ -1182,6 +1189,7 @@ NO_STACK_PROTECTOR int ContentMainRunnerImpl::Run() {
+       // See https://crbug.com/40850085.
+       MaybeInitializePseudonymizationSaltFromSharedMemory(
+           *base::CommandLine::ForCurrentProcess());
++      base::InitializePersonaInChild(*base::CommandLine::ForCurrentProcess());
+       // Note: Salt may not be initialized for test utilities that don't go
+       // through the normal child process launch path. GetPseudonymizationSalt()
+       // has a DCHECK to catch issues in debug builds.
+--- a/content/browser/child_process_launcher_helper.cc
++++ b/content/browser/child_process_launcher_helper.cc
+@@ -14,6 +14,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/metrics/histogram_shared_memory.h"
+ #include "base/no_destructor.h"
++#include "base/persona.h"
+ #include "base/process/launch.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/lazy_thread_pool_task_runner.h"
+@@ -177,6 +178,22 @@ void PassPseudonymizationSaltSharedMemoryHandle(
+   TransferSharedMemorySwitchDescriptor(shared_memory_switch, files_to_register);
+ }
+ 
++// Passes the persona, the hardware this browser reports, to child processes.
++void PassPersonaSharedMemoryHandle(
++    base::CommandLine& command_line,
++    base::LaunchOptions* launch_options,
++    [[maybe_unused]] FileMappedForLaunch* files_to_register) {
++  const base::ReadOnlySharedMemoryRegion& region = base::GetPersonaRegion();
++  if (!region.IsValid()) {
++    return;
++  }
++  base::shared_memory::SharedMemorySwitch shared_memory_switch(
++      base::kPersonaHandle, 'prsn', kPersonaDescriptor);
++  shared_memory_switch.AddToLaunchParameters(region, &command_line,
++                                             launch_options);
++  TransferSharedMemorySwitchDescriptor(shared_memory_switch, files_to_register);
++}
++
+ }  // namespace
+ 
+ ChildProcessLauncherHelper::Process::Process() = default;
+@@ -343,6 +360,8 @@ void ChildProcessLauncherHelper::LaunchOnLauncherThread() {
+       *command_line(), options_ptr, files_to_register.get());
+   PassPseudonymizationSaltSharedMemoryHandle(*command_line(), options_ptr,
+                                              files_to_register.get());
++  PassPersonaSharedMemoryHandle(*command_line(), options_ptr,
++                                files_to_register.get());
+ 
+   auto track = GetChildProcessTracingTrack(child_process_id());
+   command_line_->AppendSwitchASCII(switches::kTraceProcessTrackUuid,
+--- a/content/public/common/content_descriptors.h
++++ b/content/public/common/content_descriptors.h
+@@ -24,6 +24,7 @@ enum {
+   kTraceConfigSharedMemoryDescriptor,
+   kTraceOutputSharedMemoryDescriptor,
+   kPseudonymizationSaltDescriptor,
++  kPersonaDescriptor,
+ 
+   // Reserves 100 to 199 for dynamically generated IDs.
+   kContentDynamicDescriptorStart = 100,
