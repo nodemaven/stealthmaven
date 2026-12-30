@@ -48,6 +48,55 @@ def test_an_answer_in_another_form_is_no_answer(monkeypatch, answer):
     assert exitos.read("http://127.0.0.1:1") is None
 
 
+@pytest.fixture
+def services(monkeypatch):
+    """Both services: what each answers, None for no answer, and who was asked."""
+    from stealthmaven import geo
+
+    packet = {"ttl": 113, "options": WINDOWS}
+    answers = {
+        exitos.OWN_URL: {"ip": "192.0.2.1", **packet},
+        exitos.PUBLIC_URL: {"tcpip": {"tcp_syn": {"src_ip": "192.0.2.2", **packet}}},
+    }
+    asked = []
+
+    def fetch(url, proxy_url, timeout, tls=None):
+        asked.append(url)
+        assert (tls is not None) == (url == exitos.OWN_URL)
+        return answers[url]
+
+    monkeypatch.setattr(geo, "_fetch", fetch)
+    monkeypatch.setitem(exitos._resting, "until", 0.0)
+    return answers, asked
+
+
+def test_the_own_service_is_asked_first_and_alone(services):
+    assert exitos.read("http://h:1") == ("windows", "192.0.2.1")
+    assert services[1] == [exitos.OWN_URL]
+
+
+def test_the_public_service_stands_in_and_the_own_one_rests(services, monkeypatch):
+    answers, asked = services
+    answers[exitos.OWN_URL] = None
+    assert exitos.read("http://h:1") == exitos.read("http://h:1") == ("windows", "192.0.2.2")
+    assert asked == [exitos.OWN_URL, exitos.PUBLIC_URL, exitos.PUBLIC_URL]
+    monkeypatch.setitem(exitos._resting, "until", 0.0)
+    exitos.read("http://h:1")
+    assert asked[3:] == [exitos.OWN_URL, exitos.PUBLIC_URL]
+
+
+def test_an_exit_that_is_away_does_not_put_the_own_service_to_rest(services):
+    answers, asked = services
+    answers.update(dict.fromkeys(answers))
+    assert exitos.read("http://h:1") is exitos.read("http://h:1") is None
+    assert asked == [exitos.OWN_URL, exitos.PUBLIC_URL] * 2
+
+
+def test_only_the_own_certificate_is_trusted():
+    trusted = exitos._own_tls().get_ca_certs()
+    assert [dict(x[0] for x in c["subject"])["commonName"] for c in trusted] == ["first-packet"]
+
+
 class Exits:
     """Proxy sessions by name: the profile's own first, then whatever the search opens."""
 

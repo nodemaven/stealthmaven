@@ -54,13 +54,14 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   profile remembers the country of its first exit, and its browser does not open in another
   one. Until then a NodeMaven profile has to exit in the country you chose. The country
   only: the address and the city can change. A SOCKS5 exit is not checked.
-- **System at the exit**: a site can tell from the first network packet whether the device
-  behind an IP runs Windows or Android/Linux, whatever the browser says. A profile can ask
-  for one of the two: a new profile looks for such an exit at its first start, for up to a
-  minute, and an account whose exit runs another system does not open until you choose. It
-  is an estimate, NodeMaven proxies only, read through the proxy with `tls.peet.ws`; when
-  that service does not answer, the profile opens. How common a system is depends on the
-  country.
+- **System at the exit**: a site can tell from the first network packet whether the
+  device behind an IP runs Windows or Android/Linux, whatever the browser says. A
+  profile can ask for one of the two: a new profile looks for such an exit at its first
+  start, for up to a minute, and an account whose exit runs another system does not open
+  until you choose. It is an estimate, NodeMaven proxies only. The system is read
+  through the proxy by a NodeMaven server, which keeps no log and whose code is in
+  [`service/`](service/), or by `tls.peet.ws` when it does not answer. When neither
+  does, the profile opens. How common a system is depends on the country.
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
   anything is created, with a `name` column and any of `folder`, `tags`, `country`,
   `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),

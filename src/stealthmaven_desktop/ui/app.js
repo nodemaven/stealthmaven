@@ -831,7 +831,7 @@ const settings = () => [
   el("div", { class: "panel" }, el("h2", {}, "Always on"),
     el("p", { style: "margin-bottom: 0" }, "A profile does not open when its proxy does not answer, or when it exits in another country. Otherwise the site would see a sudden move. SOCKS5 proxies are the exception: they cannot be checked.")),
   el("div", { class: "panel" }, el("h2", {}, "What is asked outside"),
-    el("p", { style: "margin-bottom: 0" }, "The location of an IP comes from ipinfo.io, and its system from tls.peet.ws, for profiles that ask for one. Both are asked through the profile's proxy.")),
+    el("p", { style: "margin-bottom: 0" }, "The location of an IP comes from ipinfo.io. Its system, for profiles that ask for one, comes from a NodeMaven server, or from tls.peet.ws when that does not answer. All are asked through the profile's proxy.")),
   el("div", { class: "panel" }, el("h2", {}, "Automation"),
     el("p", { style: "margin-bottom: 0" }, "While the app is open, your scripts and AI assistants on this computer can open profiles through its local API. The README describes it.")),
 ];
