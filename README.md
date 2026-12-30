@@ -52,10 +52,19 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   with a login; SOCKS5 without a login, with a fixed timezone and language.
 - **Exit check**: where the profile's proxy exits and how fast, before you start it. A
   profile remembers the country of its first exit, and its browser does not open in another
-  one. The country only: the address and the city can change. A SOCKS5 exit is not checked.
-- **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV with a `name`
-  column and any of `folder`, `tags`, `country`, `proxy`, `engine` (`chromium`, `chrome`,
-  `firefox`), `timezone`, `locale`, `notes`.
+  one. Until then a NodeMaven profile has to exit in the country you chose. The country
+  only: the address and the city can change. A SOCKS5 exit is not checked.
+- **System at the exit**: a site can tell from the first network packet whether the device
+  behind an IP runs Windows or Android/Linux, whatever the browser says. A profile can ask
+  for one of the two: a new profile looks for such an exit at its first start, for up to a
+  minute, and an account whose exit runs another system does not open until you choose. It
+  is an estimate, NodeMaven proxies only, read through the proxy with `tls.peet.ws`; when
+  that service does not answer, the profile opens. How common a system is depends on the
+  country.
+- **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
+  anything is created, with a `name` column and any of `folder`, `tags`, `country`,
+  `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
+  `timezone`, `locale`, `notes`.
 - **Secrets**: proxy passwords go to the system keyring, never to the app's files.
   Cookies queued for import wait in the profile's folder, unencrypted, until its next
   start.
@@ -99,14 +108,14 @@ call("POST", f"profiles/{profile['id']}/stop")
 
 | Call | What it does |
 |---|---|
-| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create |
+| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, and `search` while an exit is being looked for |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
-| `GET /api/v1/profiles/<id>/status` | `stopped`, `starting`, `installing` (the first start downloads the browser), `running` |
+| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running` |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
-| `POST /api/v1/profiles/<id>/repin` | accept the country the exit is in now |
-| `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit |
+| `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
+| `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit. With `exit_os` set in the profile, look for one through that system for up to a minute; 502 when none is found |
 
 Connect with patchright: stock Playwright and Puppeteer drive the browser too, but
 announce themselves in ways detectors read. Firefox profiles have no DevTools endpoint.

@@ -106,7 +106,8 @@ def handle(client_factory, tool: str, args: dict) -> str:
     profile = client.find(args.get("profile", ""))
     if tool == "start_profile":
         path = f"/api/v1/profiles/{profile['id']}/start"
-        return json.dumps(client.call("POST", path, {"cdp": True}))
+        started = client.call("POST", path, {"cdp": True})
+        return json.dumps({k: v for k, v in started.items() if k != "ip"})
     if tool == "stop_profile":
         return json.dumps(client.call("POST", f"/api/v1/profiles/{profile['id']}/stop"))
     raise RuntimeError(f"unknown tool {tool}")

@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,9 @@ class Stopped:
     def start(self, pid, cdp=False):
         self.asked = cdp
         return self.answer
+
+    def forget(self, pid):
+        pass
 
 
 @pytest.fixture
@@ -276,7 +280,26 @@ def test_the_reason_of_a_failed_start_stays_until_the_next_one(tmp_path, monkeyp
     code = WRITE + "say(state='failed', error='HTTP/1.1 407'); (f / 'running.lock').unlink()"
     run, pid = _child(tmp_path, monkeypatch, code)
     assert run.start(pid, timeout=10)["state"] == "failed"
-    assert run.status(pid) == {"state": "stopped", "error": "HTTP/1.1 407"}
+    assert run.status(pid) == {"state": "stopped", "error": "HTTP/1.1 407", "reason": "failed"}
+
+
+def test_a_start_that_met_another_country_says_which_until_it_is_settled(tmp_path, monkeypatch):
+    code = WRITE + (
+        "say(state='moved', error='elsewhere', country='pl'); (f / 'running.lock').unlink()"
+    )
+    run, pid = _child(tmp_path, monkeypatch, code)
+    assert run.start(pid, timeout=10)["state"] == "moved"
+    stopped = {"state": "stopped", "error": "elsewhere", "reason": "moved", "country": "pl"}
+    assert run.status(pid) == stopped
+    run.forget(pid)
+    assert run.status(pid) == {"state": "stopped"}
+
+
+def test_a_start_the_person_cancelled_is_not_a_failure(tmp_path, monkeypatch):
+    run, pid = _child(tmp_path, monkeypatch, WRITE + "time.sleep(30)")
+    threading.Timer(2, lambda: run.stop(pid, timeout=0)).start()
+    assert run.start(pid, timeout=20)["error"] == runner.CANCELLED
+    assert run.status(pid) == {"state": "stopped"}
 
 
 def test_a_child_does_not_import_from_the_folder_the_app_was_opened_in(tmp_path, monkeypatch):
@@ -314,7 +337,7 @@ def test_the_wrong_country_is_noticed_before_the_browser_starts(tmp_path, monkey
     monkeypatch.setattr(stealthmaven, "launch", launch)
     assert child.run(tmp_path, p.id) == child.EXIT_MOVED and not opened
     said = json.loads((store.profile_dir(p.id) / "status.json").read_text())
-    assert said["state"] == "moved" and "de" in said["error"]
+    assert said["state"] == "moved" and said["country"] == "de" and "de" in said["error"]
 
 
 # MCP, the keyring and the second copy

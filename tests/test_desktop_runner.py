@@ -8,6 +8,7 @@ import select
 import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -48,6 +49,10 @@ def test_moved_compares_the_exit_with_the_pinned_country():
     assert moved(p, "de") and not moved(p, "us") and not moved(p, "US")
     assert not moved(Profile(name="f"), "de")
     assert not moved(p, None)
+    chosen = Profile(name="g", country="us")
+    assert moved(chosen, "pl") and not moved(chosen, "us")
+    chosen.pinned_country = "pl"  # accepted by the person
+    assert moved(chosen, "us") and not moved(chosen, "pl")
 
 
 PAGE = b"<!doctype html><title>t</title><p>ok</p>"
@@ -227,3 +232,65 @@ def test_the_wait_goes_on_over_a_timeout_of_either_engine(tmp_path, engine):
 
     wait_until_closed(Context(), tmp_path / "stop")
     assert answers == []
+
+
+def test_a_start_waits_for_the_last_browser_to_be_gone(tmp_path):
+    from patchright.sync_api import sync_playwright
+
+    store = Store(tmp_path)
+    profile = store.add(Profile(name="a", proxy_kind="none", timezone="Asia/Tokyo"))
+    runner, said = Runner(store, lookup=False), []
+    with sync_playwright() as p:
+        folder = str(store.user_data(profile.id))
+        last = p.chromium.launch_persistent_context(folder, channel="chromium")
+        start = threading.Thread(target=lambda: said.append(runner.start(profile.id)))
+        start.start()
+        log, deadline = store.profile_dir(profile.id) / "child.log", time.monotonic() + 60
+        while "still open" not in (log.read_text() if log.exists() else ""):
+            assert start.is_alive() and time.monotonic() < deadline, said
+            time.sleep(0.2)
+        last.close()
+        start.join(60)
+    runner.stop(profile.id)
+    assert said[0]["state"] == "running", said
+
+
+def test_a_failure_that_was_forgotten_meanwhile_is_not_kept(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    profile = store.add(Profile(name="a", proxy_kind="none"))
+    runner = Runner(store)
+
+    def start(pid, *_):
+        runner._paths(pid)[0].unlink()
+        if forget:
+            runner.forget(pid)
+        return {"state": "failed", "error": "x"}
+
+    monkeypatch.setattr(runner, "_start", start)
+    for forget in (True, False):
+        runner.start(profile.id)
+        assert ("reason" in runner.status(profile.id)) is not forget
+
+
+def test_the_wait_for_a_closing_browser_begins_when_it_is_met(monkeypatch):
+    from stealthmaven_desktop import child
+
+    now, said = [0.0], ["exitCode=21, signal=null", "exitCode=0, signal=null", ""]
+    monkeypatch.setattr(child.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(child.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+
+    def launch():
+        now[0] += 0 if len(said) < 3 else child.CLOSING * 5  # a browser download
+        if words := said.pop(0):
+            raise RuntimeError(words)
+        return "up"
+
+    assert child._launch(launch, {}) == "up"
+    said[:] = ["ProcessSingleton"] * 99
+    with pytest.raises(RuntimeError):
+        child._launch(launch, {})
+    assert len(said) > 80
+    said[:] = ["exitCode=1, signal=null", ""]
+    with pytest.raises(RuntimeError):
+        child._launch(launch, {})
+    assert said == [""]  # another failure is not waited out

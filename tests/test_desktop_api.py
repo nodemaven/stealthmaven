@@ -32,6 +32,9 @@ class StubRunner:
     def stop(self, pid):
         self.running.discard(pid)
 
+    def forget(self, pid):
+        self.forgotten = pid
+
 
 @pytest.fixture
 def api(tmp_path):
@@ -168,3 +171,89 @@ def test_an_internal_error_is_written_to_the_agent_log(api, monkeypatch):
     assert status == 500 and SECRET not in body["error"]
     log = (root / "agent.log").read_text(encoding="utf-8")
     assert "ZeroDivisionError" in log and SECRET not in log
+
+
+def test_the_last_check_stays_with_the_profile_until_its_proxy_changes(api, monkeypatch):
+    server, _, _ = api
+    found = {"ok": True, "ip": "192.0.2.1", "country": "us", "city": "", "timezone": "", "ms": 5}
+    monkeypatch.setattr("stealthmaven_desktop.proxycheck.check", lambda *a: dict(found))
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a", "country": "us"})[1]["id"]
+    path = f"/api/v1/profiles/{pid}"
+
+    def last():
+        return call(server, "GET", path)[1]["check"]
+
+    assert last() is None
+    call(server, "POST", path + "/check")
+    assert last()["ip"] == "192.0.2.1" and last()["at"] > 0
+    call(server, "PATCH", path, {"notes": "n"})
+    assert last()
+    call(server, "PATCH", path, {"country": "de"})
+    assert last() is None
+    call(server, "POST", path + "/check")
+    call(server, "POST", path + "/new-exit")
+    assert last() is None
+
+
+def test_a_check_that_finds_the_profiles_country_settles_a_moved_exit(api, monkeypatch):
+    server, _, _ = api
+    runner = server.agent.runner
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a", "country": "us"})[1]["id"]
+    answer = {"ok": True, "country": "pl", "warning": "elsewhere"}
+    monkeypatch.setattr("stealthmaven_desktop.proxycheck.check", lambda *a: dict(answer))
+    monkeypatch.setattr(
+        runner, "status", lambda pid: {"state": "stopped", "reason": "moved", "error": "x"}
+    )
+    call(server, "POST", f"/api/v1/profiles/{pid}/check")
+    assert not hasattr(runner, "forgotten")
+    del answer["warning"]
+    answer["country"] = "us"
+    call(server, "POST", f"/api/v1/profiles/{pid}/check")
+    assert runner.forgotten == pid
+
+
+def test_a_check_that_ends_after_the_proxy_was_changed_is_dropped(api, monkeypatch):
+    server, _, _ = api
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a", "country": "us"})[1]["id"]
+    path = f"/api/v1/profiles/{pid}"
+
+    def check(*args):
+        call(server, "PATCH", path, {"country": "de"})
+        return {"ok": True, "country": "us"}
+
+    monkeypatch.setattr("stealthmaven_desktop.proxycheck.check", check)
+    call(server, "POST", path + "/check")
+    assert call(server, "GET", path)[1]["check"] is None
+
+
+def test_another_login_voids_what_the_old_one_found(api, monkeypatch):
+    server, _, _ = api
+    monkeypatch.setattr(
+        "stealthmaven_desktop.proxycheck.check", lambda *a: {"ok": True, "country": "us"}
+    )
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a", "country": "us"})[1]["id"]
+    call(server, "POST", f"/api/v1/profiles/{pid}/check")
+    call(server, "POST", "/api/v1/settings/nodemaven", {"login": "u", "password": SECRET})
+    assert call(server, "GET", f"/api/v1/profiles/{pid}")[1]["check"] is None
+
+
+def test_a_start_replaces_an_older_check(api, monkeypatch):
+    server, _, _ = api
+    monkeypatch.setattr(
+        "stealthmaven_desktop.proxycheck.check", lambda *a: {"ok": True, "country": "pl"}
+    )
+    running = {"state": "running", "exit_country": "us", "ip": "192.0.2.1"}
+    monkeypatch.setattr(server.agent.runner, "start", lambda pid, cdp=False: running)
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a"})[1]["id"]
+    call(server, "POST", f"/api/v1/profiles/{pid}/check")
+    call(server, "POST", f"/api/v1/profiles/{pid}/start")
+    assert call(server, "GET", f"/api/v1/profiles/{pid}")[1]["check"]["country"] == "us"
+
+
+def test_an_accepted_country_is_the_only_one_accepted(api):
+    server, _, _ = api
+    pid = call(server, "POST", "/api/v1/profiles", {"name": "a", "country": "us"})[1]["id"]
+    path = f"/api/v1/profiles/{pid}/repin"
+    assert call(server, "POST", path, {"country": "Poland"})[0] == 400
+    assert call(server, "POST", path, {"country": "pl"})[1]["pinned_country"] == "pl"
+    assert call(server, "POST", path)[1]["pinned_country"] == ""
