@@ -23,21 +23,31 @@ import traceback
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from . import account, copies, exitos, history, proxycheck
 from . import cookies as cookie_files
-from . import copies, exitos, history, proxycheck
-from .keystore import NODEMAVEN_LOGIN, NODEMAVEN_PASSWORD, Secrets, nodemaven_login
+from .keystore import (
+    NODEMAVEN_APIKEY,
+    NODEMAVEN_LOGIN,
+    NODEMAVEN_PASSWORD,
+    Secrets,
+    nodemaven_apikey,
+    nodemaven_login,
+)
 from .runner import Runner
-from .store import NOT_A_DAY, Profile, Store, private_write, split_password
+from .store import NOT_A_DAY, Profile, Store, place_code, private_write, split_password
 
 STATIC = Path(__file__).parent / "ui"
+#: How long an answer of the NodeMaven dashboard is used again, in seconds.
+ACCOUNT_FRESH, CITIES_FRESH = 60, 3600
 MAX_BODY = 20_000_000  # a cookie file of a long-used browser runs to several MB
 _EDITABLE = {f.name for f in fields(Profile)} - {
     "id",
@@ -87,6 +97,8 @@ class Agent:
         self._searches: dict[str, dict] = {}
         self._search_lock = threading.Lock()
         self._import_lock = threading.Lock()
+        #: What the dashboard said: (key, what, about) -> (when, the answer).
+        self._answers: dict[tuple, tuple[float, Any]] = {}
 
     def _another_exit(self, profile_id: str) -> None:
         self._exits[profile_id] = self._exits.get(profile_id, 0) + 1
@@ -177,6 +189,8 @@ class Agent:
         if "name" not in body:
             raise ApiError(400, "name is required")
         profile = Profile(name="")
+        if "static_ip" in body:
+            body = {k: v for k, v in body.items() if k != "static_ip"} | self._static(body)
         password = self._apply(profile, body)
         try:
             self.store.add(profile)
@@ -196,11 +210,19 @@ class Agent:
     def update(self, profile_id: str, body: dict) -> dict:
         profile = self._profile(profile_id)
         before = profile.proxy_url
-        source = (profile.proxy_kind, profile.country, profile.proxy_url)
+        source = (profile.proxy_kind, profile.place, profile.proxy_url)
         system = profile.wanted_os
         known = asdict(profile)
+        for place in body.keys() & {"region", "city"}:
+            if isinstance(body[place], str):  # the same place in other words is the same
+                body = {**body, place: place_code(body[place])}
+        # What is not named and was in the old country or region is not in the new one.
+        if body.get("country", profile.country) != profile.country:
+            body = {"region": "", "city": "", **body}
+        if body.get("region", profile.region) != profile.region:
+            body = {"city": "", **body}
         password = self._apply(profile, body)
-        if source != (profile.proxy_kind, profile.country, profile.proxy_url):
+        if source != (profile.proxy_kind, profile.place, profile.proxy_url):
             self._unpin(profile)  # another proxy exits elsewhere on purpose
         try:
             self.store.update(profile)
@@ -214,7 +236,7 @@ class Agent:
             changed.append("proxy_url")
         if changed:
             self.store.note(profile_id, "changed", fields=sorted(changed))
-        now = (profile.proxy_kind, profile.country, profile.proxy_url)
+        now = (profile.proxy_kind, profile.place, profile.proxy_url)
         if password or source != now or system != profile.wanted_os:
             self._another_exit(profile_id)  # what is known says nothing of what is asked now
         if password:
@@ -246,7 +268,7 @@ class Agent:
                 self._fit_system(profile_id)
             except NoFit as exc:
                 if exit_ == self._exits.get(profile_id):
-                    proxy = re.search(r"\b(407|402)\b", str(exc))
+                    proxy = exitos.refused(str(exc))
                     self.runner.fail(profile_id, "failed" if proxy else "system", str(exc))
                 raise
         try:
@@ -538,7 +560,7 @@ class Agent:
             self._checks[profile_id] = {**result, "at": time.time()}
             settled = result["ok"] and "warning" not in result
             state = self.runner.status(profile_id)
-            refused = re.search(r"\b(407|402)\b", state.get("error", ""))
+            refused = exitos.refused(state.get("error", ""))
             reason = state.get("reason")
             fits = reason == "system" and result.get("os") == profile.wanted_os
             if settled and (reason in ("moved", "shared") or fits or refused):
@@ -565,6 +587,104 @@ class Agent:
                 if profile.proxy_kind == "nodemaven":
                     self._another_exit(profile.id)  # what the old login found says nothing now
         return {"configured": all(nodemaven_login(self.secrets))}
+
+    def _ask(self, what: str, call: Callable, fresh: float, about: str = "") -> Any:
+        """An answer of the dashboard, asked again when the last one is older than `fresh`.
+        One that comes late replaces no newer one, nor what was dropped with its key."""
+        key = nodemaven_apikey(self.secrets)
+        if not key:
+            raise ApiError(409, "no NodeMaven dashboard key saved; add it in Settings")
+        answers, slot = self._answers, (key, what, about)
+        at, said = answers.get(slot, (0.0, None))
+        if (now := time.time()) - at > fresh:
+            said = call(key, about) if about else call(key)
+            if now >= answers.get(slot, (0.0, None))[0]:
+                answers[slot] = now, said
+        return said
+
+    def account(self, ask: bool = True) -> dict:
+        """The traffic left. Without an answer, the last one stands, and `error` says why.
+        With `ask` off, only what is known by now, at once."""
+        key = nodemaven_apikey(self.secrets)
+        result = {"key": bool(key), "error": ""}
+        if not key:
+            return result
+        try:
+            if ask:
+                self._ask("me", account.me, ACCOUNT_FRESH)
+        except RuntimeError as exc:
+            result["error"] = str(exc)
+            if isinstance(exc, account.KeyRefused):
+                return result
+        at, said = self._answers.get((key, "me", ""), (0.0, None))
+        if said:
+            login = nodemaven_login(self.secrets)[0]
+            result |= {"at": at, "left": said["left"], "frozen": said["frozen"]}
+            result["same"] = not login or login == said["login"]
+        return result
+
+    def save_key(self, body: dict) -> dict:
+        """Save the dashboard key, if the dashboard takes it; an empty one is forgotten."""
+        key = body.get("key")
+        if not isinstance(key, str):
+            raise ApiError(400, "key is required; an empty one forgets the saved key")
+        if key := key.strip():
+            try:
+                said = account.me(key)
+            except RuntimeError as exc:
+                refused = isinstance(exc, account.KeyRefused)
+                raise ApiError(400 if refused else 502, str(exc)) from None
+            try:
+                self.secrets.set(NODEMAVEN_APIKEY, key)
+            except RuntimeError as exc:
+                raise ApiError(500, str(exc)) from None
+            self._answers = {(key, "me", ""): (time.time(), said)}
+        else:
+            self.secrets.delete(NODEMAVEN_APIKEY)
+            self._answers = {}
+        return self.account()
+
+    def cities(self, query: dict) -> dict:
+        country = query.get("country", "")
+        if not re.fullmatch(r"[a-z]{2}", country):
+            raise ApiError(400, "country: two lowercase letters, such as us")
+        try:
+            return {"cities": self._ask("cities", account.cities, CITIES_FRESH, country)}
+        except RuntimeError as exc:
+            raise ApiError(502, str(exc)) from None
+
+    def static_ips(self) -> dict:
+        """The account's static IPs, each with the profiles that go out through it."""
+        try:
+            found = self._ask("static", account.static_ips, ACCOUNT_FRESH)
+        except RuntimeError as exc:
+            raise ApiError(502, str(exc)) from None
+        users: dict[tuple, list[str]] = {}
+        for profile in self.store.list():
+            if profile.proxy_kind == "custom":
+                at = urlsplit(profile.proxy_url)
+                users.setdefault((at.hostname, at.port), []).append(profile.id)
+        ips = [{**ip, "profiles": users.get((ip["ip"], ip["port"]), [])} for ip in found["ips"]]
+        return {"ips": ips, "unread": found["unread"]}
+
+    def _static(self, body: dict) -> dict:
+        """The proxy of a new profile that is to have one of the account's static IPs."""
+        asked = body["static_ip"]
+        found = self.static_ips()["ips"]
+        ip = next((i for i in found if f"{i['order']}/{i['id']}" == asked), None)
+        if not ip:
+            raise ApiError(400, "static_ip: expected <order>/<id> of one of the static IPs")
+        if not ip["protocol"]:
+            raise ApiError(400, "static_ip: the order does not say that this is an HTTP proxy")
+        if ip["protocol"] != "http":
+            raise ApiError(400, "static_ip: browsers take no SOCKS5 proxy that needs a login")
+        try:
+            url = account.static_url(nodemaven_apikey(self.secrets), ip["order"], ip["id"])
+        except ValueError as exc:
+            raise ApiError(400, f"static_ip: {exc}") from None
+        except RuntimeError as exc:
+            raise ApiError(502, str(exc)) from None
+        return {"proxy_kind": "custom", "proxy_url": url}
 
     def _profile(self, profile_id: str) -> Profile:
         try:
@@ -667,6 +787,14 @@ def _handler(agent: Agent, token: str):
                     return agent.create(body or {})
             elif path == "/api/v1/engines" and method == "GET":
                 return agent.engines()
+            elif path == "/api/v1/account" and method == "GET":
+                return agent.account(ask=q.get("ask") != "0")
+            elif path == "/api/v1/cities" and method == "GET":
+                return agent.cities(q)
+            elif path == "/api/v1/static-ips" and method == "GET":
+                return agent.static_ips()
+            elif path == "/api/v1/settings/account" and method == "POST":
+                return agent.save_key(body or {})
             elif path == "/api/v1/settings/nodemaven":
                 if method in ("GET", "POST"):
                     return agent.nodemaven(body if method == "POST" else None)

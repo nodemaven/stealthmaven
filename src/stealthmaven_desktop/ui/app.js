@@ -1,22 +1,23 @@
 import {
   api, queued, unqueue, expected, el, country, COUNTRIES, BROWSERS, isSocks, canChangeIp, proxyName, ago,
-  freshCheck, checkedOpen, seen, sure, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
+  placeName, samePlace, freshCheck, checkedOpen, seen, sure, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
 } from "./lib.js";
 
 const $ = (sel) => document.querySelector(sel);
 const PAGE = 50;
 const START_LIMIT = 10; // each browser takes several hundred MB
 const EMPTY = {
-  id: "", name: "", site: "", country: "", exit_os: "", proxy_kind: "nodemaven", proxy_url: "", folder: "",
+  id: "", name: "", site: "", country: "", region: "", city: "", exit_os: "", proxy_kind: "nodemaven", proxy_url: "", folder: "",
   engine: "patchright", tags: "", timezone: "", locale: "", notes: "", cookies: "",
   count: "", proxies: "", // for several at once
+  fixed: null, // the static IP a new profile gets
 };
 
 let profiles = [];
 let shown = ""; // what the last drawing was made of
 let loginSaved = true;
 let engines = {};
-let view = ""; // first | list | connections | form | settings; empty until the first answer
+let view = ""; // first | list | connections | proxies | form | settings; empty until the first answer
 let folder = "";
 let query = "";
 let kind = "all";
@@ -33,6 +34,11 @@ let prior = {}; // {id, key, events, before, error}: what came before the ban of
 let copying = null; // {when, size, full}: the settings of copies, once they are read
 let onlyWrong = null; // whether Connections shows problems only; null until it is chosen
 let lanes = PAGE; // how many of its IPs are drawn
+let account = {}; // {key, left, frozen, same, at, error}: what the NodeMaven dashboard says
+let accountAt = 0; // counts the changes of the key: an answer about the one before is dropped
+let cityAsk = 0; // the timer or request for the cities, while there is one
+let fixedIps = null; // {ips, error}: the account's static IPs, once they are asked for
+const cities = new Map(); // country -> {list, error}: its cities, once they are asked for
 const marked = new Set();
 const busy = new Map(); // profile id -> what is being done with it
 let form = { ...EMPTY };
@@ -47,6 +53,7 @@ let importing = false; // profiles from a file are being made
 // get their focus and cursor back, so a redraw does not disturb the person.
 
 function draw() {
+  if (!view) return; // the profiles are not here yet
   const had = document.activeElement;
   const key = had && had.dataset ? had.dataset.k : null;
   const cursor = key && had.tagName === "INPUT" && had.type !== "checkbox" ? had.selectionStart : null;
@@ -56,7 +63,7 @@ function draw() {
   $("#app").classList.toggle("wide", view !== "list" || !selected);
   $("#app").classList.toggle("open", open);
   $("#nav").replaceChildren(...sections());
-  $("#main").replaceChildren(...{ first, list, connections, form: formView, settings }[view]());
+  $("#main").replaceChildren(...{ first, list, connections, proxies, form: formView, settings }[view]());
   $("#side").replaceChildren(...(view === "list" && selected ? side(byId(selected)) : []));
   if (!key || document.activeElement === had) return;
   const now = document.querySelector(`[data-k="${CSS.escape(key)}"]`);
@@ -79,6 +86,7 @@ const go = (to) => () => {
   open = menu = false;
   if (to !== "form") form = { ...EMPTY };
   if (to === "settings") copying = null;
+  if (to === "proxies") { fixedIps = null; loadAccount(); }
   if (to === "connections") { onlyWrong = null; lanes = PAGE; }
   scrollTo(0, 0);
   draw();
@@ -98,8 +106,10 @@ function sections() {
   return [
     item("All profiles", ""), ...folders.map((f) => item(f, f)), el("hr"),
     button("Connections", go("connections"), { "data-k": "connections", "aria-current": view === "connections" ? "true" : null }),
+    button("Proxies", go("proxies"), { "data-k": "proxies", "aria-current": view === "proxies" ? "true" : null }),
     button("Settings", go("settings"), { "data-k": "settings", "aria-current": view === "settings" ? "true" : null }),
-  ];
+    account.key ? el("div", { class: "traffic" }, traffic()) : null,
+  ].filter(Boolean);
 }
 
 // The list
@@ -472,6 +482,7 @@ function side(p) {
       detail("Site", p.site),
       detail("Proxy", proxyName(p)),
       p.proxy_kind === "nodemaven" ? detail("Country", country(p.country)) : [],
+      p.proxy_kind === "nodemaven" ? detail("City", cityOf(p)) : [],
       detail("Opens only in", expected(p) && country(expected(p))),
       detail("System at the exit", systemName(wantedOs(p))),
       detail("Group", p.folder), detail("Tags", p.tags.join(", ")), detail("Notes", p.notes),
@@ -492,7 +503,7 @@ function side(p) {
 
 const FIELDS = {
   name: "name", site: "site", folder: "group", tags: "tags", notes: "notes", engine: "browser", proxy_kind: "proxy",
-  proxy_url: "proxy", country: "country", exit_os: "system at the exit", timezone: "time zone", locale: "language",
+  proxy_url: "proxy", country: "country", region: "region", city: "city", exit_os: "system at the exit", timezone: "time zone", locale: "language",
 };
 
 function lasted(e) {
@@ -584,7 +595,7 @@ function daysFrom(day, days) {
 }
 
 /** The settings of a profile that a site can notice. */
-const NOTICED = ["site", "engine", "proxy_kind", "proxy_url", "country", "exit_os", "timezone", "locale"];
+const NOTICED = ["site", "engine", "proxy_kind", "proxy_url", "country", "region", "city", "exit_os", "timezone", "locale"];
 
 /** What a site could see change, the newest first: {at, text}. An opening counts when it
  * differs from the one before it, and a start that did not open does not count. Imported
@@ -663,6 +674,8 @@ function checks(p, wrong, at) {
   const [proxy, place, system, own] = marks(p);
   const os = at && p.check?.os;
   const where = at && [at.city, country(at.country)].filter(Boolean).join(", ");
+  const near = at && at.city && p.proxy_kind === "nodemaven" && p.city && !samePlace(p.city, at.city)
+    ? ` You asked for ${placeName(p.city)}. Most often it is a town near it, or the city of the IP is not known exactly.` : "";
   const follows = p.timezone || p.locale ? "Time zone or language is set by hand" : "Time zone and language follow it";
   const row = (mark, name, text) => el("li", { class: mark }, el("b", {}, mark === "bad" ? `${name}: fix this` : name), text);
   return [
@@ -672,7 +685,7 @@ function checks(p, wrong, at) {
       row(proxy, "Proxy", proxy === "bad" ? `${wrong.text}. ${wrong.why || ""}`
         : proxy === "good" ? (check && check.ms && !running ? `Answers in ${(check.ms / 1000).toFixed(1)} s` : "Answers") : later),
       row(place, "Location", place === "bad" ? `${wrong.text}. ${wrong.why}`
-        : place === "good" ? `${where}. ${follows}` : proxy === "bad" ? "Checked once the proxy answers" : later),
+        : place === "good" ? `${where}.${near} ${follows}` : proxy === "bad" ? "Checked once the proxy answers" : later),
       system
         ? row(system, "System at the exit", system === "bad" ? `${wrong.text}. ${wrong.why}`
           : os ? systemName(os) : at ? "Could not be read" : proxy === "bad" ? "Checked once the proxy answers" : later)
@@ -968,12 +981,13 @@ const HOST = [["Windows", /Windows/], ["Linux", /Linux/]].find(([, is]) => is.te
 function formView() {
   const known = COUNTRIES.some(([c]) => c === form.country) || !form.country;
   const countries = [["", "Any country"], ...(known ? [] : [[form.country, country(form.country)]]), ...COUNTRIES];
+  const anyCity = (make) => (attrs) => make({ ...attrs, oninput: (e) => { form.region = form.city = ""; attrs.oninput(e); } });
   const socks = form.proxy_url.trim().startsWith("socks5:");
   const many = how === "many";
   const tab = (name, value) => button(name, () => {
     how = value;
     trouble = null;
-    if (value === "many" && form.proxy_kind === "none") form.proxy_kind = "nodemaven"; // they would share one IP
+    if (value === "many" && ["none", "static"].includes(form.proxy_kind)) form.proxy_kind = "nodemaven"; // they would share one IP
     draw();
   }, { "data-k": `tab:${value}`, "aria-pressed": String(how === value) });
   const head = [
@@ -992,13 +1006,15 @@ function formView() {
     many ? field("count", "How many", redrawn({ inputmode: "numeric", autocomplete: "off" }), "Each gets its own IP and cookies.") : null,
     field("site", "Site", input({ placeholder: "facebook.com", autocomplete: "off", spellcheck: "false" }),
       "Opens at start. Also used to warn you when two accounts of one site have the same IP."),
-    field("proxy_kind", "Proxy", choice([["nodemaven", "NodeMaven"], ["custom", "My own proxy"], ...(many ? [] : [["none", "No proxy"]])], true),
+    field("proxy_kind", "Proxy", choice([["nodemaven", "NodeMaven"], ...(form.fixed && !many ? [["static", `NodeMaven, static IP ${form.fixed.ip}`]] : []), ["custom", "My own proxy"], ...(many ? [] : [["none", "No proxy"]])], true),
       { nodemaven: "Home IP. It can change now and then, as at home. In another country the profile does not open.",
+        static: form.fixed && `Always this IP, in ${placeOf(form.fixed)}. For one account of each site.`,
         custom: "The password goes to the system's password store, never to a file.",
         none: "Sites will see this computer's own IP. Fine for one account, not for several." }[form.proxy_kind]),
     form.proxy_kind === "nodemaven"
-      ? field("country", "Country", choice(countries), "Where the account's owner lives. Time zone and language follow it.")
+      ? field("country", "Country", anyCity(choice(countries, true)), "Where the account's owner lives. Time zone and language follow it.")
       : null,
+    form.proxy_kind === "nodemaven" && form.country ? cityField() : null,
     form.proxy_kind === "nodemaven"
       ? field("exit_os", "System at the exit", choice([["", "Any"], ...Object.entries(SYSTEMS)]),
           `Sites can see which system the device behind the IP runs. ${HOST ? `Your browser says ${HOST}. ` : ""}Finding such an IP can take a minute.`)
@@ -1030,21 +1046,85 @@ function formView() {
       button("Cancel", go("list"), { class: "plain" })))];
 }
 
+const cityOf = (p) => (p.city ? `${placeName(p.city)}, ${placeName(p.region)}` : p.region && `Any city in ${placeName(p.region)}`);
+const placeOf = (ip) => [ip.city, ip.country && country(ip.country)].filter(Boolean).join(", ");
+
+function cityField() {
+  const known = cities.get(form.country);
+  if (account.key && !known) wantCities();
+  const list = known?.list || [];
+  const listed = !form.region || list.some((c) => c.city === form.city && c.region === form.region);
+  const option = (c) => el("option", { value: `${c.region}/${c.city}` }, `${c.name}, ${c.region_name}`);
+  const group = (label, many) => {
+    const these = list.filter((c) => c.many === many);
+    return these.length ? el("optgroup", { label }, these.map(option)) : null;
+  };
+  const hint = !account.key ? "To choose one, add your dashboard key in Settings."
+    : !known ? "Loading the cities"
+      : known.error ? known.error
+        : "The IP is usually in the city or near it. Another city does not stop the profile from opening.";
+  return field("city", "City", (attrs) => el("select", {
+    ...attrs, value: form.region ? `${form.region}/${form.city}` : "",
+    oninput: (e) => {
+      const [region, ...rest] = e.target.value.split("/");
+      Object.assign(form, { region, city: rest.join("/") });
+    },
+  }, el("option", { value: "" }, "Any city"),
+    listed ? null : el("option", { value: `${form.region}/${form.city}` }, cityOf(form)),
+    group("Many IPs", true), group("Fewer IPs", false)), hint);
+}
+
+/** Only this field again: the person may be in another one of the form. */
+function drawCity() {
+  const old = $("#f-city");
+  if (view !== "form" || !old) return;
+  const focused = document.activeElement === old;
+  old.closest(".field").replaceWith(cityField());
+  if (focused) focusOn("city");
+}
+
+/** One request at a time, for the country that is chosen by then: a person who goes through
+ * the list with the arrow keys passes many, and a slow answer to each would hold up the rest
+ * of the window. */
+function wantCities() {
+  cityAsk ||= setTimeout(async () => {
+    const of = form.country;
+    const key = accountAt;
+    if (view === "form" && of && !cities.has(of)) {
+      let said;
+      try {
+        said = { list: (await api("GET", `cities?country=${of}`)).cities };
+      } catch (e) {
+        said = { error: e.message };
+        setTimeout(() => { if (cities.get(of) === said) cities.delete(of); }, 10000); // then a redraw asks again
+      }
+      if (key === accountAt) cities.set(of, said);
+    }
+    cityAsk = 0;
+    drawCity(); // asks for the country chosen meanwhile
+  }, 300);
+}
+
 /** Which field an error of the API is about. */
 function blamed(text) {
   const [, head, rest] = /^([a-z ]+): (.*)$/s.exec(text) || [];
-  const name = { name: "name", site: "site", country: "country", "exit system": "exit_os", engine: "engine", "custom proxy": "proxy_url" }[head];
+  const name = { name: "name", site: "site", country: "country", region: "city", city: "city", "exit system": "exit_os", engine: "engine", "custom proxy": "proxy_url" }[head];
   if (name) return { field: name, text: rest[0].toUpperCase() + rest.slice(1) };
   if (text.startsWith("a profile named")) return { field: "name", text: "Another profile has this name" };
   return { field: "", text };
 }
 
 /** What the API takes, from what the form holds. */
-function bodyOf({ id, cookies, count, proxies, ...body }) {
+function bodyOf({ id, cookies, count, proxies, fixed, ...body }) {
   for (const k of ["folder", "site", "timezone", "locale"]) body[k] = body[k].trim();
   body.tags = body.tags.split(",").map((t) => t.trim()).filter(Boolean);
-  if (body.proxy_kind !== "nodemaven") body.country = body.exit_os = "";
+  if (body.proxy_kind !== "nodemaven") body.country = body.region = body.city = body.exit_os = "";
   body.proxy_url = body.proxy_kind === "custom" ? body.proxy_url.trim() : "";
+  if (body.proxy_kind === "static") {
+    delete body.proxy_kind;
+    delete body.proxy_url;
+    body.static_ip = `${fixed.order}/${fixed.id}`;
+  }
   return body;
 }
 
@@ -1203,13 +1283,13 @@ function importView() {
   const good = file ? file.rows.filter((r) => !r.skip) : [];
   const cell = (r) => {
     if (r.body.proxy_url) return withoutLogin(r.body.proxy_url);
-    const place = r.body.country ? country(r.body.country) : "NodeMaven, any country";
+    const place = r.body.country ? [r.body.city, r.body.region, country(r.body.country)].filter(Boolean).join(", ") : "NodeMaven, any country";
     return r.body.exit_os ? `${place}, ${SYSTEMS[r.body.exit_os] || r.body.exit_os}` : place;
   };
   return el("div", { class: "panel" },
     el("div", { class: "field" }, el("label", { for: "f-file" }, "File"),
       el("input", { id: "f-file", type: "file", accept: ".csv,text/csv", "data-k": "file", onchange: readFile, disabled: importing }),
-      el("small", {}, "CSV with a header row: name, and any of site, country, exit_os (windows or linux), proxy, folder, tags, engine, timezone, locale, notes.")),
+      el("small", {}, "CSV with a header row: name, and any of site, country, region, city, exit_os (windows or linux), proxy, folder, tags, engine, timezone, locale, notes.")),
     el("p", {}, "Nothing is created until you have seen the list."),
     trouble ? alert("Not imported", trouble.text, "alert") : null,
     file
@@ -1284,6 +1364,7 @@ async function saveLogin(then) {
       await api("POST", "settings/nodemaven", login);
       login.login = login.password = loginError = "";
       loginSaved = true;
+      loadAccount();
       toast("Saved. Check a profile to see that it works");
       return then();
     } catch (e) {
@@ -1302,6 +1383,154 @@ const first = () => [
       button("Use my own proxy", () => { newProfile(); form.proxy_kind = "custom"; draw(); }, { class: "plain" }),
       button("Import from a file", () => { newProfile(); how = "file"; draw(); }, { class: "plain" }))),
 ];
+
+// The NodeMaven account: its traffic, its static IPs, its key
+
+const LOW = 5e8; // bytes; a day of browsing with a few profiles
+
+function traffic() {
+  const { left, frozen, same, at, error } = account;
+  const line = (text, bad) => el("b", { class: bad ? "state bad" : null }, text);
+  const more = (text) => el("small", { class: "sub" }, text);
+  if (left == null && !error) return [more("Asking NodeMaven for the traffic left")];
+  if (left == null) return [line("Traffic not known", true), more(error)];
+  return [
+    line(left ? `${inMb(left)} left` : "No traffic left", left < LOW),
+    more(frozen ? "NodeMaven traffic, frozen: the subscription has ended" : "NodeMaven traffic"),
+    same ? null : more("The key is of another login than the saved one: a sub-user's, or another account's."),
+    error ? more(`Seen: ${ago(at)}. Now ${error}`) : null,
+  ];
+}
+
+async function loadAccount() {
+  const before = accountAt;
+  try {
+    const said = await api("GET", "account");
+    if (before !== accountAt) return;
+    account = said;
+  } catch {
+    return; // the app itself does not answer, and says so elsewhere
+  }
+  if (view === "form") drawCity();
+  else draw();
+}
+
+async function loadFixedIps() {
+  const mine = (fixedIps = {});
+  try {
+    Object.assign(mine, await api("GET", "static-ips"));
+  } catch (e) {
+    mine.error = e.message;
+  }
+  if (fixedIps === mine && view === "proxies") draw();
+}
+
+function withFixedIp(ip) {
+  newProfile();
+  Object.assign(form, { proxy_kind: "static", fixed: ip });
+  draw();
+  focusOn("name");
+}
+
+/** Profiles by name, the first few of them. */
+const named = (ps) => [ps.slice(0, 3).map((p) => nameButton(p, "of")), ps.length > 3 ? ` and ${ps.length - 3} more` : null].flat();
+const rowsOf = (heads, rows) => el("div", { class: "scroll" }, el("table", {},
+  el("thead", {}, el("tr", {}, heads.map((h) => el("th", {}, h || el("span", { class: "hidden-text" }, "Action"))))),
+  el("tbody", {}, rows)));
+
+function fixedPanel() {
+  if (account.key && !fixedIps) loadFixedIps();
+  const { ips, unread, error } = fixedIps || {};
+  const soon = (ip) => new Date(ip.expires) - Date.now() < 3 * 864e5;
+  const until = (ip) => (ip.expires ? new Date(ip.expires).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "Not known");
+  return el("div", { class: "panel" }, el("h2", {}, "Static IPs"),
+    el("p", {}, "One address that stays the same for as long as you pay for it. They are bought in the NodeMaven dashboard."),
+    error ? alert("Not read", error) : null,
+    unread ? alert("Not all are here", `${count(unread, "order")} could not be read. Open this screen again to retry.`) : null,
+    ips && !ips.length && !unread ? el("p", {}, "There are none on this account.") : null,
+    account.key && !ips && !error ? el("p", {}, "Loading") : null,
+    ips && ips.length
+      ? rowsOf(["IP", "Paid until", "Profiles", ""], ips.map((ip) => el("tr", {},
+          el("td", {}, ip.ip, el("span", { class: "sub" }, placeOf(ip))),
+          el("td", {}, el("span", { class: soon(ip) ? "state bad" : null }, until(ip))),
+          el("td", {}, ip.profiles.length ? named(ip.profiles.map(byId).filter(Boolean)) : "None"),
+          el("td", { class: "act" }, ip.protocol === "http"
+            ? button("New profile", () => withFixedIp(ip), { "data-k": `fixed:${ip.id}`, "aria-label": `New profile on ${ip.ip}` })
+            : el("span", { class: "sub" }, ip.protocol ? "SOCKS5 with a login: browsers cannot use it" : "Not known to be an HTTP proxy")))))
+      : null);
+}
+
+function ownPanel() {
+  const fixed = new Set((fixedIps?.ips || []).flatMap((ip) => ip.profiles));
+  const own = new Map();
+  for (const p of profiles) {
+    if (p.proxy_kind !== "custom" || fixed.has(p.id)) continue;
+    own.set(proxyName(p), [...(own.get(proxyName(p)) || []), p]);
+  }
+  const wrong = (ps) => ps.map(wrongWith).find((w) => w && w.at === 0);
+  return el("div", { class: "panel" }, el("h2", {}, "Your own proxies"),
+    own.size
+      ? rowsOf(["Address", "Profiles", "State"], [...own].slice(0, PAGE).map(([address, ps]) => el("tr", {},
+          el("td", {}, address), el("td", {}, named(ps)),
+          el("td", {}, wrong(ps) ? el("span", { class: "state bad" }, wrong(ps).text)
+            : ps.some((p) => freshCheck(p)?.ok) ? el("span", { class: "state" }, "Answers")
+              : el("span", { class: "state wait" }, ps.every(isSocks) ? "Cannot be checked" : "Not checked yet")))))
+      : el("p", { style: "margin-bottom: 0" }, "None. To use one, choose My own proxy in a profile."),
+    own.size > PAGE ? el("p", {}, `And ${own.size - PAGE} more.`) : null);
+}
+
+function proxies() {
+  const users = profiles.filter((p) => p.proxy_kind === "nodemaven").length;
+  return [
+    el("div", { class: "top" }, title("Proxies")),
+    el("div", { class: "panel" }, el("h2", {}, "NodeMaven"),
+      account.key ? el("div", { class: "traffic" }, traffic()) : null,
+      el("p", {}, users ? `${count(users, "profile")} ${users === 1 ? "goes" : "go"} out through home IPs.` : "No profile goes out through home IPs."),
+      account.key ? null : el("p", {}, "With your dashboard key you see the traffic left, choose a city and use static IPs."),
+      account.key ? null : button("Add the key", () => { go("settings")(); focusOn("key"); }, { class: "main" })),
+    account.key ? fixedPanel() : null,
+    ownPanel(),
+  ].filter(Boolean);
+}
+
+const typed = { key: "", error: "", saving: false };
+
+/** `forget`: drop the saved key. Not what an empty field means. */
+async function saveKey(key, forget) {
+  if (typed.saving) return;
+  if (key === "" && !forget) typed.error = "Paste the key first.";
+  else {
+    typed.saving = true;
+    draw();
+    try {
+      const said = await api("POST", "settings/account", { key });
+      accountAt += 1;
+      account = said;
+      Object.assign(typed, { key: "", error: "" });
+      cities.clear();
+      fixedIps = null;
+      toast(!forget ? "The key works and is saved" : account.key ? "Forgotten here. NODEMAVEN_APIKEY on this computer still has a key" : "The key is forgotten");
+    } catch (e) {
+      typed.error = e.message;
+    }
+    typed.saving = false;
+  }
+  if (view !== "form") draw();
+}
+
+function keyPanel() {
+  return el("form", { class: "panel", onsubmit: (e) => { e.preventDefault(); saveKey(typed.key.trim()); } },
+    el("h2", {}, "NodeMaven dashboard key"),
+    el("p", {}, account.key ? "A key is saved. It shows the traffic left, the cities and your static IPs."
+      : "Not needed to open profiles. It shows the traffic left, lets you choose a city and use your static IPs."),
+    el("div", { class: "field" }, el("label", { for: "l-key" }, "Dashboard key"),
+      el("input", { id: "l-key", "data-k": "key", type: "password", autocomplete: "off", value: typed.key, oninput: (e) => { typed.key = e.target.value; } }),
+      el("small", {}, "From Profile in the dashboard. It gives access to the whole account, so it is kept in the system's password store, never in a file.")),
+    typed.error ? alert("Not saved", typed.error, "alert") : null,
+    el("div", { class: "buttons" },
+      el("button", { class: "main", disabled: typed.saving, "data-k": "save-key" }, typed.saving ? "Asking the dashboard" : "Save the key"),
+      account.key ? button("Forget the key", () => saveKey("", true), { class: "plain", disabled: typed.saving }) : null));
+}
 
 const COPY_WHEN = [["close", "Every time a profile closes"], ["day", "Once a day"], ["never", "Never"]];
 
@@ -1341,11 +1570,12 @@ const settings = () => [
     el("p", {}, loginSaved ? "A login is saved. Fill this in to replace it." : "No login is saved. Profiles with a NodeMaven proxy cannot open."),
     loginFields(),
     el("div", { class: "buttons" }, el("button", { class: "main" }, "Save"))),
+  keyPanel(),
   copiesPanel(),
   el("div", { class: "panel" }, el("h2", {}, "Always on"),
     el("p", { style: "margin-bottom: 0" }, "A profile does not open when its proxy does not answer, or when it exits in another country. Otherwise the site would see a sudden move. SOCKS5 proxies are the exception: they cannot be checked.")),
   el("div", { class: "panel" }, el("h2", {}, "What is asked outside"),
-    el("p", { style: "margin-bottom: 0" }, "The location of an IP comes from ipinfo.io, and its system from tls.peet.ws, for profiles that ask for one. Both are asked through the profile's proxy.")),
+    el("p", { style: "margin-bottom: 0" }, "The location of an IP comes from ipinfo.io, and its system from tls.peet.ws, for profiles that ask for one. Both are asked through the profile's proxy. With a dashboard key, the app also asks NodeMaven's dashboard, from this computer's own IP.")),
   el("div", { class: "panel" }, el("h2", {}, "Automation"),
     el("p", { style: "margin-bottom: 0" }, "While the app is open, your scripts and AI assistants on this computer can open profiles through its local API. The README describes it.")),
 ];
@@ -1397,8 +1627,11 @@ document.addEventListener("click", (e) => {
   try {
     [loginSaved, engines] = await Promise.all([
       api("GET", "settings/nodemaven").then((r) => r.configured), api("GET", "engines")]);
+    account = await api("GET", "account?ask=0"); // whether there is a key, before the dashboard answers
   } catch (e) {
     toast(e.message);
   }
   poll();
+  loadAccount();
+  setInterval(() => { if (account.key && !document.hidden) loadAccount(); }, 300000);
 })();

@@ -23,6 +23,8 @@ START_TIMEOUT = 120.0
 #: For the first start on a machine, which downloads the browser.
 INSTALL_TIMEOUT = 3600.0
 CANCELLED = "the start was cancelled"
+#: What a browser's process does not get from the app's own environment.
+LEFT_OUT = ("NODEMAVEN_LOGIN", "NODEMAVEN_PASSWORD", "NODEMAVEN_APIKEY", "STEALTHMAVEN_PROXY")
 #: How long a stop waits for a closed browser's data to be copied.
 COPY_TIMEOUT = 900.0
 #: How long an open browser may take to write its cookies to a file.
@@ -172,11 +174,7 @@ class Runner:
 
     def _env(self, profile_id: str) -> dict[str, str]:
         profile = self.store.get(profile_id)
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("NODEMAVEN_LOGIN", "NODEMAVEN_PASSWORD", "STEALTHMAVEN_PROXY")
-        }
+        env = {k: v for k, v in os.environ.items() if k not in LEFT_OUT}
         env["PYTHONIOENCODING"] = "utf-8"
         if profile.proxy_kind == "nodemaven":
             login, password = nodemaven_login(self.secrets)

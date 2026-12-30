@@ -97,6 +97,7 @@ def handle(client_factory, tool: str, args: dict) -> str:
                     "name": p["name"],
                     "id": p["id"],
                     "country": p["country"],
+                    "city": p["city"],
                     "tags": p["tags"],
                     "state": p["status"]["state"],
                 }

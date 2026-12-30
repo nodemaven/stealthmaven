@@ -47,6 +47,9 @@ SCHEMA = [
 #: Second-level names under which countries hand out domains, as in shop.co.uk.
 _SHARED_NAMES = {"ac", "co", "com", "edu", "go", "gob", "gov", "ne", "net", "nom", "or", "org"}
 
+#: Fields whose change sends a profile out elsewhere, beside those of its proxy.
+ELSEWHERE = ("country", "region", "city")
+
 
 def site_of(text: str) -> str:
     """The host in what a person typed or pasted as a site, with a port of its own. '' for
@@ -188,7 +191,7 @@ def last_exits(conn: sqlite3.Connection, profile_ids: list[str]) -> dict[str, di
                 break
             said = json.loads(data)
             if kind == "changed" and any(
-                f == "country" or f.startswith("proxy_") for f in said.get("fields", [])
+                f in ELSEWHERE or f.startswith("proxy_") for f in said.get("fields", [])
             ):
                 break
             if net and said.get("up"):

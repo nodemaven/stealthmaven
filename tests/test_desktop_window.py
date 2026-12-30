@@ -20,7 +20,7 @@ from stealthmaven_desktop.store import Profile, Store
 SECRET = "-".join(["not", "for", "the", "screen"])
 
 
-# patchright reports no page errors by itself.
+# patchright reports no page errors by itself, and runs scripts where they do not show.
 ERRORS = """() => { window.errors = [];
   addEventListener("error", (e) => window.errors.push(e.message));
   addEventListener("unhandledrejection", (e) => window.errors.push(String(e.reason))); }"""
@@ -103,13 +103,13 @@ def window(app, browser):
         page.set_default_timeout(20000)  # a busy computer: writing takes seconds there
         opened.append(page)
         page.goto(f"{app.server.url}/#token={app.server.token}")
-        page.evaluate(ERRORS)
+        page.evaluate(ERRORS, isolated_context=False)
         page.wait_for_selector("h1")
         return page
 
     yield show
     for page in opened:
-        errors = page.evaluate("window.errors")
+        errors = page.evaluate("window.errors", isolated_context=False)
         page.close()
         assert errors == []
 
@@ -457,7 +457,7 @@ def test_a_refused_login_is_over_once_the_right_one_is_saved(app, window, answer
     row(page, "a").get_by_role("button", name="Add the login").click()
     page.get_by_label("Proxy Username").fill("u")
     page.get_by_label("Proxy Password").fill(SECRET)
-    page.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Save", exact=True).click()
     page.get_by_role("button", name="All profiles 1").click()
     row(page, "a").get_by_role("button", name="Start").wait_for()
 
