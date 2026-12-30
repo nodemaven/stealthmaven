@@ -312,6 +312,8 @@ class Agent:
             start, end = query.get("from", ""), query.get("to", "")
             if not all(re.fullmatch(r"[0-9]{1,12}", t) for t in (start, end)):
                 raise ApiError(400, "from and to: expected both, in seconds since 1970")
+            if int(start) > int(end):
+                raise ApiError(400, "from and to: from is later than to")
             if int(end) - int(start) > history.SPAN:
                 raise ApiError(400, f"from and to: at most {history.SPAN // 86400} days at once")
             return self.store.history_between(profile_id, int(start), int(end))
