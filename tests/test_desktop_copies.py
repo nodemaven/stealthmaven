@@ -399,6 +399,8 @@ def test_a_time_of_the_history_has_a_limit_and_both_its_ends(agent, one):
     assert agent.history(one.id, whole) == {"events": [], "before": None}
     with pytest.raises(ApiError, match="at most 31 days"):
         agent.history(one.id, {**whole, "to": str(history.SPAN + 1)})
+    with pytest.raises(ApiError, match="from is later than to"):
+        agent.history(one.id, {"from": "2", "to": "1"})
 
 
 def test_the_opening_before_is_found_without_reading_all_of_them(agent, one, monkeypatch):
