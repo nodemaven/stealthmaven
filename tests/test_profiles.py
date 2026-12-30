@@ -49,8 +49,8 @@ def test_launch_uses_the_profiles_own_tag(monkeypatch):
     class _Stop(Exception):
         pass
 
-    def pick(proxy, country, tag):
-        tags.append(tag)
+    def pick(proxy, country, tag, *place):
+        tags.append((tag, country, *place))
         return object()
 
     def stop(source, session_id, lookup, attempts):
@@ -59,8 +59,15 @@ def test_launch_uses_the_profiles_own_tag(monkeypatch):
     monkeypatch.setattr(browser, "pick_source", pick)
     monkeypatch.setattr(browser, "_open_exit", stop)
     with pytest.raises(_Stop):
-        browser.launch(profile="shop-3", session_tag="stealthmavenmcp")
-    assert tags == ["stealthmavenmcp", "stealthmaven"]
+        browser.launch(
+            profile="shop-3",
+            session_tag="stealthmavenmcp",
+            country="us",
+            region="ohio",
+            city="akron",
+        )
+    place = ("us", "ohio", "akron")
+    assert tags == [("stealthmavenmcp", *place), ("stealthmaven", *place)]
 
 
 def test_delete():

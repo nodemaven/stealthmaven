@@ -457,7 +457,7 @@ def test_a_refused_login_is_over_once_the_right_one_is_saved(app, window, answer
     row(page, "a").get_by_role("button", name="Add the login").click()
     page.get_by_label("Proxy Username").fill("u")
     page.get_by_label("Proxy Password").fill(SECRET)
-    page.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Save", exact=True).click()
     page.get_by_role("button", name="All profiles 1").click()
     row(page, "a").get_by_role("button", name="Start").wait_for()
 
