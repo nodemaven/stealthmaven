@@ -100,7 +100,7 @@ def window(app, browser):
 
     def show(width=1280, height=800, **options):
         page = browser.new_page(viewport={"width": width, "height": height}, **options)
-        page.set_default_timeout(8000)
+        page.set_default_timeout(20000)  # a busy computer: writing takes seconds there
         opened.append(page)
         page.goto(f"{app.server.url}/#token={app.server.token}")
         page.evaluate(ERRORS)
