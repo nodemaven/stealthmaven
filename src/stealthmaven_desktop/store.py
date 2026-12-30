@@ -402,6 +402,14 @@ class Store:
         with self._db() as conn:
             return history.last_exits(conn, profile_ids)
 
+    def last_look(self, profile_id: str) -> dict | None:
+        with self._db() as conn:
+            return history.last_look(conn, profile_id)
+
+    def looks(self, profile_ids: list[str]) -> dict[str, dict]:
+        with self._db() as conn:
+            return history.looks(conn, profile_ids)
+
     def shared(self, ips: dict[str, str], profiles: list[Profile] | None = None) -> dict:
         """Which of these profiles, each on its IP, another one of its site was before."""
         profiles = profiles or self.list()

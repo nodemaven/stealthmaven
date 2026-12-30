@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from . import cookies as cookie_files
-from . import copies, exitos
+from . import copies, exitos, fingerprint
 from .cookies import load_into
 from .store import Profile, Store
 
@@ -261,6 +261,27 @@ class Opening:
         self.store.mark(self.event, up=True, **({"browser": version} if version else {}))
         self.told = time.monotonic()
 
+    def look(self, context, zone: str | None, version: str | None) -> None:
+        """See whether what the browser says of itself agrees. WebRTC takes two seconds to
+        read and depends on the browser alone: once for each version of it."""
+        profile = self.profile
+        if profile.proxy_kind == "custom" and profile.proxy_url.startswith("socks"):
+            return  # Chromium asks such a proxy for this computer's own pages too
+        try:
+            last = self.store.last_look(profile.id) or {}
+            known = bool(version and last.get("webrtc")) and (
+                (last["browser"], last["engine"]) == (version, profile.engine)
+                and not any(c["what"] == "webrtc" for c in last["clashes"])
+            )
+            seen = fingerprint.check(
+                context, zone or "", chromium=profile.family == "patchright", webrtc=not known
+            )
+            if seen:
+                seen = {**seen, "webrtc": seen["webrtc"] or known, "engine": profile.engine}
+                self.store.mark(self.event, look=seen)
+        except sqlite3.Error as exc:  # no reason to take the browser away
+            print(f"fingerprint not written: {exc}", file=sys.stderr)
+
     def __enter__(self) -> Opening:
         return self
 
@@ -371,7 +392,8 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         _write(status, {"state": "failed", "error": str(exc)[:500]})
         return EXIT_FAILED
     with opening, browser:
-        opening.up(useragent.running_version(browser.context))
+        version = useragent.running_version(browser.context)
+        opening.up(version)
         if browser.screen is None:
             hand_over(browser.context, chromium=profile.family == "patchright")
         ident = browser.identity
@@ -387,6 +409,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
         imported, refused = load_into(browser.context, folder)
         if imported:
             store.note(profile_id, "cookies", count=imported)
+        opening.look(browser.context, exit_ and exit_.timezone, version)
         cookie_error = None
         if refused:
             names = ", ".join(refused[:3])

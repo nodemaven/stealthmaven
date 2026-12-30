@@ -93,6 +93,13 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   is an estimate, NodeMaven proxies only, read through the proxy with `tls.peet.ws`; when
   that service does not answer, the profile opens. How common a system is depends on the
   country.
+- **Fingerprint check**: each time a browser opens, and before the profile's site does, a page
+  from this computer reads what the browser says of itself in a page, in its workers and in
+  its requests: the time zone, languages, name and version, system, hardware and WebRTC. What
+  does not agree, or a time zone that does not fit the IP, is named in the profile. It takes
+  under a second, and about three at the first opening with a new browser version. Not with
+  a SOCKS5 proxy, and a new Firefox profile may stay unchecked at its first opening, while its
+  ad blocker loads its lists. It does not compare profiles: they share this computer's graphics and fonts.
 - **Import**: cookies from JSON or `cookies.txt`, profiles from a CSV, shown before
   anything is created, with a `name` column and any of `site`, `folder`, `tags`, `country`,
   `region` and `city` (codes, as in `new_york` and `new_york_city`), `exit_os` (`windows`, `linux`), `proxy`, `engine` (`chromium`, `chrome`, `firefox`),
@@ -147,7 +154,7 @@ call("POST", f"profiles/{profile['id']}/stop")
 
 | Call | What it does |
 |---|---|
-| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, `exit`, where it goes out or last did (`ip`, `country`, `city`, `at`, `net`: what a site takes for one connection, `site`: its domain), or null, and `search` while an exit is being looked for |
+| `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, `exit`, where it goes out or last did (`ip`, `country`, `city`, `at`, `net`: what a site takes for one connection, `site`: its domain), or null, `fingerprint`, what was seen of its browser at the last opening (`at`, `clashes`, each with `what` and `text`, and `place`: whether its time was compared with the IP's) or null when that has to be looked at again, and `search` while an exit is being looked for |
 | `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data. `city` needs its `region`, and both a `country`; another country or region alone drops what was in the old one. `banned` is the day of a ban, as in `2026-01-31` |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
 | `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running`, `saving` (the browser has closed and is being copied) |
