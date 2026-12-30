@@ -122,3 +122,11 @@ def test_the_schema_version_is_recorded_and_reopening_keeps_the_data(tmp_path):
     conn = sqlite3.connect(tmp_path / "profiles.db")
     assert conn.execute("PRAGMA user_version").fetchone()[0] == len(_SCHEMA)
     conn.close()
+
+
+@pytest.mark.parametrize("field", ["name", "country"])
+def test_a_line_break_at_the_end_is_refused(field):
+    said = {"name": "a", "country": "us"}
+    Profile(**said).check()
+    with pytest.raises(ValueError, match=f"^{field}"):
+        Profile(**{**said, field: said[field] + "\n"}).check()

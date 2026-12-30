@@ -84,6 +84,8 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   folder and are deleted with it. A browser that crashed is not copied, and nothing is
   while less than 1 GB is free on the disk; the profile's history says so. Settings can
   turn copies off.
+- **New profiles**: Settings say which country and browser the form starts with, and
+  whether it shows all settings. Profiles from a file or a script do not take them.
 - **Several at once**: up to 500 numbered profiles with the same settings, each with an IP
   of its own; with your own proxies, one address per line.
 - **System at the exit**: a site can tell from the first network packet whether the device
@@ -169,6 +171,7 @@ call("POST", f"profiles/{profile['id']}/stop")
 | `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970 and at most 31 days apart, and `before`: the last opening before that |
 | `GET`, `POST /api/v1/profiles/<id>/copies` | the copies of its browser data; with `{"copy": "<id>"}`, go back to that one |
 | `GET`, `POST /api/v1/settings/copies` | when copies are made: `{"when": "close"}`, `day` or `never` |
+| `GET`, `POST /api/v1/settings/new-profiles` | what the window's form of a new profile starts with: `country`, `engine` and `all`, whether it shows all settings. Not used for profiles made here |
 | `POST /api/v1/profiles/<id>/keep-ip` | let the profile share an IP with another one of its site: `{"ip": "192.0.2.7", "with": "<the other's id>"}` |
 | `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit. With `exit_os` set in the profile, look for one through that system for up to a minute; 502 when none is found |
 

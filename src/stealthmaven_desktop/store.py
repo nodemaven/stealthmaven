@@ -87,14 +87,14 @@ class Profile:
     last_used: float = 0.0
 
     def check(self) -> None:
-        if not _NAME.match(self.name):
+        if not _NAME.fullmatch(self.name):
             raise ValueError("name: 1-100 characters, no leading or trailing spaces")
         self.site = history.site_of(self.site)
         if self.engine not in ENGINES:
             raise ValueError(f"engine: one of {', '.join(ENGINES)}")
         if self.proxy_kind not in PROXY_KINDS:
             raise ValueError(f"proxy: one of {', '.join(PROXY_KINDS)}")
-        if self.country and not _COUNTRY.match(self.country):
+        if self.country and not _COUNTRY.fullmatch(self.country):
             raise ValueError("country: two lowercase letters, such as us")
         self._check_place()
         if self.exit_os and self.exit_os not in exitos.NAMES:
@@ -224,6 +224,17 @@ _SCHEMA = [
 ]
 _COLUMNS = {f.name for f in fields(Profile)}
 _SETTINGS = threading.Lock()  # one writer of the settings at a time
+#: What the form of a new profile starts with: the default, what is allowed, and that in words.
+#: `all` opens the form with all its settings shown.
+NEW_PROFILES = {
+    "country": (
+        "",
+        lambda v: isinstance(v, str) and (not v or bool(_COUNTRY.fullmatch(v))),
+        "two lowercase letters, such as us, or empty for any",
+    ),
+    "engine": ("patchright", lambda v: v in ENGINES, f"one of {', '.join(ENGINES)}"),
+    "all": (False, lambda v: isinstance(v, bool), "true or false"),
+}
 
 
 class Store:
@@ -379,16 +390,41 @@ class Store:
             said = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             said = {}
-        when = said.get("copies") if isinstance(said, dict) else None
-        return {"copies": when if when in copies.WHEN else copies.WHEN[0]}
+        said = said if isinstance(said, dict) else {}
+        when, new = said.get("copies"), said.get("new_profiles")
+        new = new if isinstance(new, dict) else {}
+        return {
+            "copies": when if when in copies.WHEN else copies.WHEN[0],
+            "new_profiles": {
+                k: new[k] if k in new and fits(new[k]) else default
+                for k, (default, fits, _) in NEW_PROFILES.items()
+            },
+        }
+
+    def _set(self, change) -> dict:
+        """Write the settings with what `change` does to them."""
+        ready = self.root / "settings.tmp"
+        with _SETTINGS:
+            settings = self.settings()
+            change(settings)
+            ready.write_text(json.dumps(settings), encoding="utf-8")
+            os.replace(ready, self.root / "settings.json")
+        return settings
 
     def set_copies(self, when: str) -> None:
         if when not in copies.WHEN:
             raise ValueError(f"when: one of {', '.join(copies.WHEN)}")
-        ready = self.root / "settings.tmp"
-        with _SETTINGS:
-            ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
-            os.replace(ready, self.root / "settings.json")
+        self._set(lambda settings: settings.update(copies=when))
+
+    def set_new_profiles(self, change: dict) -> dict:
+        """What the form of a new profile starts with. What is not named stays."""
+        for name, value in change.items():
+            if name not in NEW_PROFILES:
+                raise ValueError(f"{name}: not a setting of new profiles")
+            _, fits, rule = NEW_PROFILES[name]
+            if not fits(value):
+                raise ValueError(f"{name}: {rule}")
+        return self._set(lambda s: s["new_profiles"].update(change))["new_profiles"]
 
     def history(self, profile_id: str, before: int | None = None) -> list[dict]:
         with self._db() as conn:

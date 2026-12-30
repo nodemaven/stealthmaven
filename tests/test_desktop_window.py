@@ -1353,3 +1353,63 @@ def test_a_time_zone_set_by_hand_is_compared_before_a_start(app, window, zone, f
     assert "Asia/Tokyo, but the IP is in America/Chicago" in fingerprint_row(page).inner_text()
     page.locator("aside").get_by_role("button", name="Start", exact=True).click()
     row(page, "a").get_by_text("Running").wait_for()  # the person decides
+
+
+def test_new_profiles_start_with_what_settings_say(app, window):
+    app.login()
+    app.add("a", country="de")
+    page = window()
+    page.get_by_role("button", name="Settings").click()
+    panel = page.locator(".panel", has=page.get_by_role("heading", name="New profiles"))
+    panel.get_by_label("Country").select_option("us")
+    panel.get_by_label("Browser").select_option("chrome")
+    panel.get_by_label("Settings shown").select_option(label="All settings")
+    expect = {"country": "us", "engine": "chrome", "all": True}
+    deadline = time.monotonic() + 8
+    while app.store.settings()["new_profiles"] != expect and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert app.store.settings()["new_profiles"] == expect
+    page = window()  # as after the app was closed
+    page.get_by_role("button", name="New profile", exact=True).click()
+    assert page.get_by_label("Country").input_value() == "us"
+    assert page.get_by_label("Browser").is_visible()
+    assert page.get_by_label("Browser").input_value() == "chrome"
+    page.get_by_label("Name", exact=True).fill("b")
+    page.get_by_role("button", name="Only create").click()
+    row(page, "b").wait_for()
+    made = next(p for p in app.store.list() if p.name == "b")
+    assert (made.country, made.engine) == ("us", "chrome")
+    # A copy of a profile and an old profile keep their own.
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.locator("aside").get_by_role("button", name="Edit", exact=True).click()
+    assert page.get_by_label("Country").input_value() == "de"
+    page.get_by_role("button", name="Cancel").click()
+    more(page, "Duplicate")
+    assert page.get_by_label("Country").input_value() == "de"
+    assert page.get_by_label("Browser").input_value() == "patchright"
+
+
+def test_a_browser_that_is_not_here_is_not_what_a_new_profile_gets(app, window, monkeypatch):
+    app.login()
+    app.add("a")
+    app.store.set_new_profiles({"engine": "camoufox", "all": True})
+    here = {"patchright": True, "chrome": True, "camoufox": False}
+    monkeypatch.setattr(app.server.agent, "engines", lambda: here)
+    page = window()
+    page.get_by_role("button", name="New profile", exact=True).click()
+    assert page.get_by_label("Browser").input_value() == "patchright"
+
+
+def test_a_default_that_is_not_saved_goes_back(app, window):
+    app.login()
+    app.add("a")
+    page = window()
+    page.route(
+        "**/settings/new-profiles",
+        lambda r: r.fulfill(status=500, json={"error": "the disk is full"}),
+    )
+    page.get_by_role("button", name="Settings").click()
+    panel = page.locator(".panel", has=page.get_by_role("heading", name="New profiles"))
+    panel.get_by_label("Country").select_option("us")
+    panel.get_by_text("the disk is full").wait_for()
+    assert panel.get_by_label("Country").input_value() == ""

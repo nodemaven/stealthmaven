@@ -385,6 +385,16 @@ class Agent:
             "full": shutil.disk_usage(root).free < copies.SPARE,
         }
 
+    def new_settings(self, body: dict | None) -> dict:
+        """What the window's form of a new profile starts with. Not for profiles that a
+        script or a file makes: those say what they want."""
+        if body is None:
+            return self.store.settings()["new_profiles"]
+        try:
+            return self.store.set_new_profiles(body)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+
     def _pin(self, profile_id: str, country: str = "") -> dict:
         profile = self._profile(profile_id)
         self._unpin(profile)
@@ -803,6 +813,8 @@ def _handler(agent: Agent, token: str):
                     return agent.nodemaven(body if method == "POST" else None)
             elif path == "/api/v1/settings/copies" and method in ("GET", "POST"):
                 return agent.copy_settings(body if method == "POST" else None)
+            elif path == "/api/v1/settings/new-profiles" and method in ("GET", "POST"):
+                return agent.new_settings((body or {}) if method == "POST" else None)
             elif m := _ROUTE.match(path):
                 pid, action = m.group(1), m.group(2)
                 if action is None:
