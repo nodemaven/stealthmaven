@@ -11,7 +11,7 @@ import pytest
 from stealthmaven_desktop import child, cookies, history
 from stealthmaven_desktop.api import Agent, ApiError
 from stealthmaven_desktop.keystore import MemoryBackend, Secrets
-from stealthmaven_desktop.runner import Runner
+from stealthmaven_desktop.runner import Runner, _answer
 from stealthmaven_desktop.store import Profile, Store
 
 IP, OTHER = "192.0.2.1", "192.0.2.2"
@@ -125,15 +125,17 @@ def test_a_start_that_was_refused_says_where_it_would_have_gone(agent, store, tw
     assert abs(found["at"] - time.time()) < 30
 
 
-def test_the_last_exits_of_a_long_history_are_quick(store, two):
-    row = json.dumps({"ip": IP, "up": True, "site": "shop.example"})
-    rows = [(two[0].id, time.time(), "opened", IP, row, time.time())] * 50000
+@pytest.mark.parametrize("net", [IP, None])  # None: a SOCKS5 proxy, whose IP is not known
+def test_the_last_exits_of_a_long_history_are_quick(store, two, net):
+    row = json.dumps({"ip": net, "up": True, "site": "shop.example"})
+    rows = [(two[0].id, time.time(), "opened", net, row, time.time())] * 50000
     with store._db() as conn:
         sql = "INSERT INTO events (profile, at, kind, net, data, written) VALUES (?,?,?,?,?,?)"
         conn.executemany(sql, rows)
         steps = []
         conn.set_progress_handler(lambda: steps.append(1), 1000)
-        assert history.last_exits(conn, [two[0].id])[two[0].id]["ip"] == IP
+        found = history.last_exits(conn, [two[0].id])
+    assert (found[two[0].id]["ip"] == IP) if net else found == {}
     assert len(steps) < 5  # thousands of the database's steps: it did not read them all
 
 
@@ -317,7 +319,7 @@ def test_a_file_that_cannot_be_written_leaves_nothing_and_the_browser_open(
     jar = child.Cookies(Context(HELD), store, two[0])
     jar.remember()
 
-    def full(path, text):
+    def full(path, text, **_):
         path.write_text(text[:20])
         raise OSError(28, "No space left on device")
 
@@ -349,6 +351,29 @@ def test_a_browser_that_answers_and_closes_has_answered(store, two, monkeypatch,
     monkeypatch.setattr(runner, "status", status)
     assert runner.export_cookies(two[0].id)["count"] == 1
     assert not (folder / child.EXPORTED).exists()
+
+
+def test_the_file_is_told_of_once_its_cookies_are_known(store, two, monkeypatch, downloads):
+    folder = store.profile_dir(two[0].id)
+    known = []
+    write = child._write
+
+    def tell(path, said):
+        known.append(cookies.known(folder).keys())
+        write(path, said)
+
+    monkeypatch.setattr(child, "_write", tell)
+    jar = child.Cookies(Context(HELD), store, two[0])
+    jar.due = time.monotonic() + 99  # not marked by the way
+    (folder / child.EXPORT).write_text(json.dumps({"id": "1"}))
+    jar.beat()
+    assert known == [cookies.marks(HELD).keys()] and known[0]
+
+
+@pytest.mark.parametrize("text", ["[1]", "7", "null", '"x"', "{", "{}"])
+def test_an_answer_that_is_none(tmp_path, text):
+    (tmp_path / "a").write_text(text)
+    assert _answer(tmp_path / "a", "1") is None
 
 
 def test_what_was_asked_of_an_earlier_browser_is_forgotten(store, two):

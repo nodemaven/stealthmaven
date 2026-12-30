@@ -293,7 +293,9 @@ def test_a_start_that_met_another_country_says_which_until_it_is_settled(tmp_pat
     run, pid = _child(tmp_path, monkeypatch, code)
     assert run.start(pid, timeout=10)["state"] == "moved"
     stopped = {"state": "stopped", "error": "elsewhere", "reason": "moved", "country": "pl"}
-    assert {**run.status(pid), "at": 0} == {**stopped, "at": 0}
+    status = run.status(pid)
+    assert abs(status.pop("at") - time.time()) < 30
+    assert status == stopped
     run.forget(pid)
     assert run.status(pid) == {"state": "stopped"}
 

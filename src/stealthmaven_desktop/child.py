@@ -328,12 +328,16 @@ class Cookies:
             answer = {"file": str(file), "count": len(found)}
         except Exception as exc:  # noqa: BLE001 - told to the person who asked
             answer = {"error": getattr(exc, "strerror", None) or type(exc).__name__}
-        try:  # whatever fails here is no reason to take the browser away
-            copies.patiently(lambda: _write(self.folder / EXPORTED, {**asked, **answer}))
-            if "file" in answer:
+        # Whatever fails from here on is no reason to take the browser away.
+        if "file" in answer:
+            self.remember()  # before the answer: the file may be given to another at once
+            try:
                 self.store.note(self.profile.id, "cookies-saved", count=len(found))
-                self.remember()
-        except (OSError, sqlite3.Error) as exc:
+            except sqlite3.Error as exc:
+                print(f"export not noted: {type(exc).__name__}", file=sys.stderr)
+        try:
+            copies.patiently(lambda: _write(self.folder / EXPORTED, {**asked, **answer}))
+        except OSError as exc:
             print(f"export not told: {type(exc).__name__}", file=sys.stderr)
 
 

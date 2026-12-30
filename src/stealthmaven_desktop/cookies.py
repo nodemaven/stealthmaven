@@ -123,13 +123,17 @@ def parse(text: str) -> list[dict]:
     return cookies
 
 
+def _key(c: dict) -> tuple:
+    """What a browser tells two cookies apart by."""
+    site = c.get("partitionKey")
+    return c["name"], c["domain"], c["path"], site, site and c.get("_crHasCrossSiteAncestor", True)
+
+
 def queue(folder: Path, cookies: list[dict]) -> int:
     """Add cookies for the next start; a later file replaces earlier cookies of the same key."""
     path = folder / PENDING
     kept = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-    key = lambda c: (c["name"], c["domain"], c["path"], c.get("partitionKey"))  # noqa: E731
-    merged = {key(c): c for c in kept}
-    merged.update({key(c): c for c in cookies})
+    merged = {_key(c): c for c in [*kept, *cookies]}
     private_write(path, json.dumps(list(merged.values())))
     return len(merged)
 
@@ -157,16 +161,18 @@ def _keep(folder: Path, found: dict[str, str]) -> None:
     os.replace(ready, folder / MARKS)
 
 
+def _read_marks(folder: Path, name: str = MARKS, read=dict) -> dict[str, str]:
+    """Fingerprints from a file. One that cannot be read counts as none."""
+    try:
+        return read(json.loads((folder / name).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
 def known(folder: Path) -> dict[str, str]:
     """Fingerprints of the profile's cookies: in its browser when that was last open, and
-    waiting for its next start. A file that cannot be read counts as none."""
-    found = {}
-    for name, read in ((MARKS, dict), (PENDING, marks)):
-        try:
-            found.update(read(json.loads((folder / name).read_text(encoding="utf-8"))))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            continue
-    return found
+    waiting for its next start."""
+    return {**_read_marks(folder), **_read_marks(folder, PENDING, marks)}
 
 
 _AS_EXPORTED = {"Lax": "lax", "Strict": "strict", "None": "no_restriction"}
@@ -206,13 +212,17 @@ def save(folder: Path, profile_name: str, cookies: list[dict]) -> Path:
     title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", profile_name)
     title = title.encode()[:180].decode(errors="ignore")  # names of files have a limit
     folder.mkdir(parents=True, exist_ok=True)
-    target = free_name(folder, f"cookies of {title} {date.today().isoformat()}.json")
-    try:
-        private_write(target, as_file(cookies))
-    except BaseException:
-        target.unlink(missing_ok=True)  # half of the logins, under a name that says all
-        raise
-    return target
+    text = as_file(cookies)
+    while True:
+        target = free_name(folder, f"cookies of {title} {date.today().isoformat()}.json")
+        try:
+            private_write(target, text, new=True)
+            return target
+        except FileExistsError:  # taken since it was looked up
+            continue
+        except BaseException:
+            target.unlink(missing_ok=True)  # half of the logins, under a name that says all
+            raise
 
 
 def load_into(context, folder: Path) -> tuple[int, list[str]]:
@@ -222,15 +232,18 @@ def load_into(context, folder: Path) -> tuple[int, list[str]]:
     if not path.exists():
         return 0, []
     cookies = json.loads(path.read_text(encoding="utf-8"))
-    refused = []
+    taken, refused = cookies, []
     try:
         context.add_cookies(cookies)
     except Exception:  # noqa: BLE001 - all or nothing; find the ones it will not take
+        taken = []
         for cookie in cookies:
             try:
                 context.add_cookies([cookie])
+                taken.append(cookie)
             except Exception:  # noqa: BLE001
                 refused.append(cookie["name"])
-    _keep(folder, known(folder))  # before they are gone from here: another may be given them
+    # Before they are gone from here: another profile may be given them.
+    _keep(folder, {**_read_marks(folder), **marks(taken)})
     path.unlink()
-    return len(cookies) - len(refused), refused
+    return len(taken), refused

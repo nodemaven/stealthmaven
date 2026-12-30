@@ -60,7 +60,8 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   as ads.shop.example and shop.example, are one site. The site also opens at start, when no
   tabs came back; a start with `cdp` leaves that to the script. A SOCKS5 exit is not known, so it cannot be compared.
 - **Connections**: which account goes out through which IP, now or when it was last open.
-  Red where two accounts of one site have one IP, or a profile needs you. Green where the IP
+  Red where two accounts of one site have one IP that you did not let them share, or a
+  profile needs you. Green where the IP
   was seen within the hour and no other account of the site is on it. Grey is not known.
 - **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
   this computer and goes with the profile when you delete it.
