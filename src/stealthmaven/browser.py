@@ -167,10 +167,11 @@ def wait_for_voices(context, timeout: float = 20.0) -> None:
     try:
         # The list is read again and again: the event can be missed.
         while (worker := next(filter(ours, context.service_workers), None)) is None:
-            if time.monotonic() > deadline:
+            left = (deadline - time.monotonic()) * 1000
+            if left < 1:  # 0 would be no limit to the driver
                 raise TimeoutError
             with contextlib.suppress(NotYet):
-                context.wait_for_event("serviceworker", predicate=ours, timeout=250)
+                context.wait_for_event("serviceworker", predicate=ours, timeout=min(250, left))
         while worker.evaluate(_COUNT_OWN_VOICES) < _VOICES_COUNT:
             if time.monotonic() > deadline:
                 raise TimeoutError

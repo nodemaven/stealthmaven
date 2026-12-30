@@ -58,7 +58,7 @@ class Context:
     """A browser that lists the extension's worker at the third look, and never says so."""
 
     def __init__(self, url, looks=3):
-        self.url, self.looks, self.asked = url, looks, 0
+        self.url, self.looks, self.asked, self.waits = url, looks, 0, []
 
     @property
     def service_workers(self):
@@ -68,6 +68,7 @@ class Context:
 
     def wait_for_event(self, name, predicate, timeout):
         assert name == "serviceworker"
+        self.waits.append(timeout)
         time.sleep(0.01)
         raise TimeoutError(f"Timeout {timeout}ms exceeded")
 
@@ -89,3 +90,5 @@ def test_a_launch_does_not_wait_for_the_voices_for_ever():
     with pytest.warns(UserWarning, match="not listed within"):
         browser.wait_for_voices(context, timeout=0.2)
     assert context.asked == 0
+    # No single wait goes past the end, and none is 0, which would have no end.
+    assert context.waits and all(1 <= w < 201 for w in context.waits)
