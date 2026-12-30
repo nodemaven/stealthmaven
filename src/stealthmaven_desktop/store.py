@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -199,9 +200,11 @@ def split_password(url: str) -> tuple[str, str]:
     return f"{parts.scheme}://{netloc}", parts.password or ""
 
 
-def private_write(path: Path, text: str) -> None:
-    """Write a file only this user can read. On Windows the app's folder sees to that."""
-    path.unlink(missing_ok=True)
+def private_write(path: Path, text: str, new: bool = False) -> None:
+    """Write a file only this user can read. On Windows the app's folder sees to that. With
+    `new`, one that is there already is left alone: FileExistsError."""
+    if not new:
+        path.unlink(missing_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with open(fd, "w", encoding="utf-8") as file:
         file.write(text)
@@ -216,10 +219,11 @@ _SCHEMA = [
         data TEXT NOT NULL
     )
     """,
-    # 2-4: what happened to them
+    # 2-5: what happened to them
     *history.SCHEMA,
 ]
 _COLUMNS = {f.name for f in fields(Profile)}
+_SETTINGS = threading.Lock()  # one writer of the settings at a time
 
 
 class Store:
@@ -382,8 +386,9 @@ class Store:
         if when not in copies.WHEN:
             raise ValueError(f"when: one of {', '.join(copies.WHEN)}")
         ready = self.root / "settings.tmp"
-        ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
-        os.replace(ready, self.root / "settings.json")
+        with _SETTINGS:
+            ready.write_text(json.dumps({"copies": when}), encoding="utf-8")
+            os.replace(ready, self.root / "settings.json")
 
     def history(self, profile_id: str, before: int | None = None) -> list[dict]:
         with self._db() as conn:

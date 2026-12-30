@@ -154,7 +154,7 @@ class Agent:
         return data
 
     def list(self, query: dict) -> dict:
-        found = self.store.list(folder=query.get("folder"), tag=query.get("tag"))
+        found = self.store.list(folder=query.get("folder") or None, tag=query.get("tag") or None)
         return {"profiles": self._views(found)}
 
     def _apply(self, profile: Profile, body: dict) -> str:
@@ -334,6 +334,8 @@ class Agent:
             start, end = query.get("from", ""), query.get("to", "")
             if not all(re.fullmatch(r"[0-9]{1,12}", t) for t in (start, end)):
                 raise ApiError(400, "from and to: expected both, in seconds since 1970")
+            if int(end) - int(start) > history.SPAN:
+                raise ApiError(400, f"from and to: at most {history.SPAN // 86400} days at once")
             return self.store.history_between(profile_id, int(start), int(end))
         before = query.get("before")
         if before is not None and not re.fullmatch(r"[0-9]{1,18}", before):
@@ -740,7 +742,9 @@ def _handler(agent: Agent, token: str):
                 return self._json(401, {"error": "token required"})
             try:
                 body = self._body() if method in ("POST", "PATCH") else None
-                result = self._route(method, parts.path, parse_qs(parts.query), body)
+                result = self._route(
+                    method, parts.path, parse_qs(parts.query, keep_blank_values=True), body
+                )
             except ApiError as exc:
                 return self._json(exc.status, {"error": str(exc), **exc.more})
             except Exception:  # noqa: BLE001 - no traceback, path or secret to the caller

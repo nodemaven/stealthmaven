@@ -82,7 +82,9 @@ def _answer(path: Path, asked: str) -> dict | None:
         said = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return said if said.pop("id", None) == asked else None
+    if not isinstance(said, dict) or said.pop("id", None) != asked:
+        return None
+    return said
 
 
 class Runner:

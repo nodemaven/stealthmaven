@@ -68,12 +68,14 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   as ads.shop.example and shop.example, are one site. The site also opens at start, when no
   tabs came back; a start with `cdp` leaves that to the script. A SOCKS5 exit is not known, so it cannot be compared.
 - **Connections**: which account goes out through which IP, now or when it was last open.
-  Red where two accounts of one site have one IP, or a profile needs you. Green where the IP
+  Red where two accounts of one site have one IP that you did not let them share, or a
+  profile needs you. Green where the IP
   was seen within the hour and no other account of the site is on it. Grey is not known.
 - **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
   this computer and goes with the profile when you delete it.
 - **Banned accounts**: mark a profile as banned, with the day, and it shows what a site
-  could see change in the 7 days before: location, IP, browser version, settings. These
+  could see change in the 7 days before: location, IP, browser version, settings,
+  imported cookies, a copy you went back to, an IP you let two profiles share. These
   are changes, not the cause. A banned profile is not started together with others.
 - **Copies**: when a browser closes, its cookies, logins and tabs are copied, without
   caches, so that you can go back after a crash or an update damaged a profile. The last
@@ -157,7 +159,7 @@ call("POST", f"profiles/{profile['id']}/stop")
 | `GET /api/v1/cities?country=us` | the cities to choose from: `city` and `region` as a profile takes them, their names, and `many` where there are many IPs |
 | `GET /api/v1/static-ips` | the account's static IPs, without their passwords, each with its `profiles`; `unread`: how many orders could not be read. A new profile gets one with `"static_ip": "<order>/<id>"` |
 | `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
-| `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970, and `before`: the last opening before that |
+| `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970 and at most 31 days apart, and `before`: the last opening before that |
 | `GET`, `POST /api/v1/profiles/<id>/copies` | the copies of its browser data; with `{"copy": "<id>"}`, go back to that one |
 | `GET`, `POST /api/v1/settings/copies` | when copies are made: `{"when": "close"}`, `day` or `never` |
 | `POST /api/v1/profiles/<id>/keep-ip` | let the profile share an IP with another one of its site: `{"ip": "192.0.2.7", "with": "<the other's id>"}` |

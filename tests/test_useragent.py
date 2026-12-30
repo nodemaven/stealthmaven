@@ -240,3 +240,7 @@ def test_the_running_version_comes_from_devtools_without_a_browser_object():
             return Session()
 
     assert useragent.running_version(Context()) == "159.0.8154.58"
+    opened = []
+    Context.pages, Context.new_page = [], lambda self: opened.append("page")
+    assert useragent.running_version(Context()) is None
+    assert opened == []  # it would stay among the person's tabs

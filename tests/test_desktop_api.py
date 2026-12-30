@@ -71,6 +71,16 @@ def call(server, method, path, body=None, token=True, host=None, origin=None):
     )
 
 
+def test_an_empty_time_is_not_taken_for_none(api):
+    server, _, _ = api
+    _, made, _ = call(server, "POST", "/api/v1/profiles", {"name": "a", "proxy_kind": "none"})
+    path = f"/api/v1/profiles/{made['id']}/history"
+    assert call(server, "GET", path)[0] == 200
+    for empty in ("?from=&to=", "?from=1&to=", "?before="):
+        assert call(server, "GET", path + empty)[0] == 400
+    assert len(call(server, "GET", "/api/v1/profiles?folder=&tag=")[1]["profiles"]) == 1
+
+
 def test_without_the_token_the_api_answers_401_and_no_cors_header(api):
     server, _, _ = api
     status, body, cors = call(server, "GET", "/api/v1/profiles", token=False)

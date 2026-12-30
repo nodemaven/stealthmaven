@@ -19,6 +19,12 @@ MEMORY = 30 * 86400
 STARTING = 3700.0
 #: How many events of a profile are handed out at once.
 PAGE = 200
+#: How long a time may be asked for at once, in seconds.
+SPAN = 31 * 86400
+
+#: The events that say where a profile goes out. SQLite takes an index for them only when a
+#: query has these very words. Openings without an IP, as with SOCKS5, are left out.
+_ABOUT_EXITS = "(net IS NOT NULL OR kind IN ('new-ip', 'changed'))"
 
 SCHEMA = [
     """
@@ -34,6 +40,7 @@ SCHEMA = [
     """,
     "CREATE INDEX events_by_profile ON events (profile, id, written)",
     "CREATE INDEX events_by_net ON events (net, at) WHERE net IS NOT NULL",
+    f"CREATE INDEX events_by_exit ON events (profile, id) WHERE {_ABOUT_EXITS}",
 ]
 
 
@@ -134,7 +141,9 @@ def between(conn: sqlite3.Connection, profile_id: str, start: float, end: float)
     sql = "SELECT id, at, kind, data FROM events WHERE profile = ?"
     rows = conn.execute(f"{sql} AND at >= ? AND at < ? ORDER BY id DESC", (profile_id, start, end))
     old = f"{sql} AND at < ? AND kind IN ('opened', 'ip') ORDER BY id DESC"
-    before = (e for e in _told(conn.execute(old, (profile_id, start))) if e.get("up"))
+    before = (
+        e for row in conn.execute(old, (profile_id, start)) for e in _told([row]) if e.get("up")
+    )
     return {"events": _told(rows), "before": next(before, None)}
 
 
@@ -172,7 +181,10 @@ def last_exits(conn: sqlite3.Connection, profile_ids: list[str]) -> dict[str, di
     """Where each profile's browser last went out: ip, country, city, at. Not for one that
     was given another proxy or asked for a new IP since: it will go out elsewhere."""
     found = {}
-    sql = "SELECT at, kind, net, data FROM events WHERE profile = ? ORDER BY id DESC"
+    sql = (
+        "SELECT at, kind, net, data FROM events "
+        f"WHERE profile = ? AND {_ABOUT_EXITS} ORDER BY id DESC"
+    )
     for pid in profile_ids:
         for at, kind, net, data in conn.execute(sql, (pid,)):  # ends after the newest few
             if kind == "new-ip":

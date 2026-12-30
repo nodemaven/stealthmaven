@@ -98,6 +98,39 @@ def test_one_cookie_inside_two_sites_stays_two(tmp_path):
     assert "partitionKey" not in cookies.parse(cookies.as_file([cookie()]))[0]
 
 
+def test_one_cookie_of_a_site_inside_itself_and_inside_another_stays_two(tmp_path):
+    part = {"partitionKey": "https://a.example"}
+    both = [cookie(**part, _crHasCrossSiteAncestor=inside) for inside in (True, False)]
+    assert cookies.queue(tmp_path, both) == 2
+    assert cookies.queue(tmp_path, [cookie(**part)]) == 2  # not said: as a file of ours says it
+
+
+def test_a_cookie_the_browser_refused_is_not_the_profiles(tmp_path):
+    def add(given):
+        if any(c["name"] == "bad" for c in given):
+            raise RuntimeError
+
+    cookies.remember(tmp_path, [cookie("old")])
+    cookies.queue(tmp_path, [cookie("good"), cookie("bad")])
+    assert cookies.load_into(SimpleNamespace(add_cookies=add), tmp_path) == (1, ["bad"])
+    assert cookies.known(tmp_path) == cookies.marks([cookie("old"), cookie("good")])
+
+
+def test_a_name_taken_meanwhile_is_left_alone(tmp_path, monkeypatch):
+    free = cookies.free_name
+
+    def late(folder, name):
+        target = free(folder, name)
+        if not list(folder.iterdir()):
+            target.write_text("another's")
+        return target
+
+    monkeypatch.setattr(cookies, "free_name", late)
+    saved = cookies.save(tmp_path, "a", [cookie()])
+    [other] = [f for f in tmp_path.iterdir() if f != saved]
+    assert other.read_text() == "another's" and cookies.parse(saved.read_text(encoding="utf-8"))
+
+
 def test_a_long_name_and_a_full_disk(tmp_path, monkeypatch):
     saved = cookies.save(tmp_path, "店" * 100, [cookie()])
     assert len(saved.name.encode()) < 255

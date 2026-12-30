@@ -4,6 +4,7 @@ The browser tests use no proxy and no exit lookup, so nothing leaves the machine
 Skipped when patchright's Chromium is not installed.
 """
 
+import os
 import select
 import socket
 import socketserver
@@ -301,8 +302,10 @@ def test_the_wait_for_a_closing_browser_begins_when_it_is_met(monkeypatch):
 def test_an_open_browser_saves_its_cookies_and_is_known_by_them(tmp_path, monkeypatch):
     from stealthmaven_desktop import cookies
 
-    if sys.platform == "linux":  # its browsers are under the home this test replaces
-        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright"))
+    # On these two the browsers are under the home this test replaces.
+    kept = {"linux": ".cache/ms-playwright", "darwin": "Library/Caches/ms-playwright"}
+    if sys.platform in kept and "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / kept[sys.platform]))
     home = tmp_path / "home"
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
@@ -313,7 +316,10 @@ def test_an_open_browser_saves_its_cookies_and_is_known_by_them(tmp_path, monkey
     cookies.queue(folder, cookies.parse(line))
     runner = Runner(store, lookup=False)
     try:
-        assert runner.start(p.id)["state"] == "running"
+        first = runner.start(p.id)
+        if first["state"] == "failed" and "install" in first.get("error", "").lower():
+            pytest.skip(first["error"][:80])
+        assert first["state"] == "running", first
         said = runner.export_cookies(p.id)
         saved = cookies.parse(Path(said["file"]).read_text(encoding="utf-8"))
         assert Path(said["file"]).parent == home / "Downloads"
