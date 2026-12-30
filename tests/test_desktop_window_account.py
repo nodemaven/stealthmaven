@@ -1,7 +1,7 @@
 """The window's NodeMaven account: traffic, cities, static IPs, the key."""
 
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_desktop_window import CONTRAST, SECRET, app, browser, row, window  # noqa: F401
@@ -18,7 +18,7 @@ def place(city, region, many=False):
 
 
 def static(number, days=30, **more):
-    until = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+    until = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
     ip = {"order": "order", "id": f"id{number}", "ip": f"192.0.2.{number}", "port": 8000}
     ip |= {"country": "de", "city": "Berlin", "protocol": "http", "expires": until}
     return {**ip, **more}
