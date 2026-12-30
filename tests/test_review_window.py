@@ -53,7 +53,10 @@ def test_files_questions_and_session_logins_belong_to_the_person(tmp_path, monke
         assert page.title() == "none"
         with pytest.raises(Exception, match="Download is starting"):
             page.goto(url + "/file")
-        page.wait_for_timeout(1500)
+        for _ in range(100):  # it has another name until it is whole
+            if (downloads / "report.csv").exists():
+                break
+            page.wait_for_timeout(100)
         assert [f.name for f in downloads.iterdir()] == ["report.csv"]
         asked = []
         browser.context.on("dialog", lambda dialog: asked.append(dialog))

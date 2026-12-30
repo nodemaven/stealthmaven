@@ -17,6 +17,8 @@ let profiles = [];
 let shown = ""; // what the last drawing was made of
 let loginSaved = true;
 let engines = {};
+let defaults = { country: "", engine: "patchright", all: false }; // what the form of a new profile starts with
+let defaultsError = "";
 let view = ""; // first | list | connections | proxies | form | settings; empty until the first answer
 let folder = "";
 let query = "";
@@ -85,7 +87,10 @@ const go = (to) => () => {
   view = to;
   open = menu = false;
   if (to !== "form") form = { ...EMPTY };
-  if (to === "settings") copying = null;
+  if (to === "settings") {
+    copying = null;
+    defaultsError = "";
+  }
   if (to === "proxies") { fixedIps = null; loadAccount(); }
   if (to === "connections") { onlyWrong = null; lanes = PAGE; }
   scrollTo(0, 0);
@@ -945,9 +950,9 @@ async function each(list, work) {
 // New profile and edit
 
 function newProfile() {
-  form = { ...EMPTY, folder };
+  form = { ...EMPTY, folder, country: defaults.country, engine: engines[defaults.engine] === false ? EMPTY.engine : defaults.engine };
   trouble = null;
-  advanced = false;
+  advanced = defaults.all;
   how = "one";
   file = null;
   go("form")();
@@ -961,7 +966,7 @@ function duplicate(p) {
   newProfile();
   form = { ...formOf(p), id: "", name: `${p.name.slice(0, 94)}, copy`, notes: "" };
   form.proxy_url = ""; // its password is not known here, and most have one IP, which is taken
-  advanced = !!(p.timezone || p.locale || p.engine !== "patchright");
+  advanced ||= !!(p.timezone || p.locale || p.engine !== "patchright");
   draw();
   focusOn("name");
 }
@@ -995,9 +1000,12 @@ const choice = (options, redraw) => (attrs) =>
 /** This computer's system, which is also what its browsers tell sites, if an exit can match it. */
 const HOST = [["Windows", /Windows/], ["Linux", /Linux/]].find(([, is]) => is.test(navigator.userAgent))?.[0];
 
+const countriesWith = (code) =>
+  [["", "Any country"], ...(!code || COUNTRIES.some(([c]) => c === code) ? [] : [[code, country(code)]]), ...COUNTRIES];
+const browsers = () => Object.entries(BROWSERS).map(([k, name]) =>
+  engines[k] === false ? [k, `${name}, not included here`, true] : [k, name]);
+
 function formView() {
-  const known = COUNTRIES.some(([c]) => c === form.country) || !form.country;
-  const countries = [["", "Any country"], ...(known ? [] : [[form.country, country(form.country)]]), ...COUNTRIES];
   const anyCity = (make) => (attrs) => make({ ...attrs, oninput: (e) => { form.region = form.city = ""; attrs.oninput(e); } });
   const socks = form.proxy_url.trim().startsWith("socks5:");
   const many = how === "many";
@@ -1029,7 +1037,7 @@ function formView() {
         custom: "The password goes to the system's password store, never to a file.",
         none: "Sites will see this computer's own IP. Fine for one account, not for several." }[form.proxy_kind]),
     form.proxy_kind === "nodemaven"
-      ? field("country", "Country", anyCity(choice(countries, true)), "Where the account's owner lives. Time zone and language follow it.")
+      ? field("country", "Country", anyCity(choice(countriesWith(form.country), true)), "Where the account's owner lives. Time zone and language follow it.")
       : null,
     form.proxy_kind === "nodemaven" && form.country ? cityField() : null,
     form.proxy_kind === "nodemaven"
@@ -1047,8 +1055,7 @@ function formView() {
     field("folder", "Group", input({ list: "groups" })), groups(),
     el("details", { open: advanced || (form.proxy_kind === "custom" && socks), ontoggle: (e) => { advanced = e.target.open; } },
       el("summary", {}, "All settings"),
-      field("engine", "Browser", choice(Object.entries(BROWSERS).map(([k, name]) =>
-        engines[k] === false ? [k, `${name}, not included here`, true] : [k, name])), SAME),
+      field("engine", "Browser", choice(browsers()), SAME),
       field("timezone", "Time zone", input({ placeholder: "From the location", list: "zones" })),
       el("datalist", { id: "zones" }, Intl.supportedValuesOf("timeZone").map((z) => el("option", { value: z }))),
       field("locale", "Language", input({ placeholder: "From the location" }), "For example en-US."),
@@ -1566,6 +1573,35 @@ function loadCopying(when) {
   }));
 }
 
+let defaultsAsked = Promise.resolve(); // one request after another, as with the copies
+
+function saveDefault(change) {
+  const asked = (defaultsAsked = defaultsAsked.then(async () => {
+    try {
+      defaults = await api("POST", "settings/new-profiles", change);
+      defaultsError = "";
+      if (asked === defaultsAsked) toast("Saved");
+    } catch (e) {
+      defaultsError = e.message;
+    }
+    if (asked === defaultsAsked && view === "settings") draw(); // back to what is saved
+  }));
+}
+
+function defaultsPanel() {
+  const pick = (name, label, options, hint) => el("div", { class: "field" }, el("label", { for: `new-${name}` }, label),
+    el("select", { id: `new-${name}`, "data-k": `new-${name}`, value: String(defaults[name]),
+      onchange: (e) => saveDefault({ [name]: name === "all" ? e.target.value === "true" : e.target.value }) },
+      options.map(([value, text, off]) => el("option", { value, disabled: off }, text))),
+    hint ? el("small", {}, hint) : null);
+  return el("div", { class: "panel" }, el("h2", {}, "New profiles"),
+    el("p", {}, "What the form starts with. You can change it for each profile."),
+    pick("country", "Country", countriesWith(defaults.country), "For NodeMaven proxies. Profiles from a file have their own."),
+    pick("engine", "Browser", browsers()),
+    pick("all", "Settings shown", [["false", "Simple"], ["true", "All settings"]]),
+    defaultsError ? alert("Not saved", defaultsError, "alert") : null);
+}
+
 function copiesPanel() {
   if (!copying) loadCopying();
   return el("div", { class: "panel" }, el("h2", {}, "Copies of your profiles"),
@@ -1588,6 +1624,7 @@ const settings = () => [
     loginFields(),
     el("div", { class: "buttons" }, el("button", { class: "main" }, "Save"))),
   keyPanel(),
+  defaultsPanel(),
   copiesPanel(),
   el("div", { class: "panel" }, el("h2", {}, "Always on"),
     el("p", { style: "margin-bottom: 0" }, "A profile does not open when its proxy does not answer, or when it exits in another country. Otherwise the site would see a sudden move. SOCKS5 proxies are the exception: they cannot be checked.")),
@@ -1644,6 +1681,7 @@ document.addEventListener("click", (e) => {
   try {
     [loginSaved, engines] = await Promise.all([
       api("GET", "settings/nodemaven").then((r) => r.configured), api("GET", "engines")]);
+    defaults = await api("GET", "settings/new-profiles");
     account = await api("GET", "account?ask=0"); // whether there is a key, before the dashboard answers
   } catch (e) {
     toast(e.message);

@@ -354,7 +354,7 @@ def test_a_clock_set_back_does_not_lock_a_banned_profile(agent, one):
 def test_the_setting_is_kept_and_checked(agent, tmp_path):
     assert agent.copy_settings(None)["when"] == "close"
     agent.copy_settings({"when": "day"})
-    assert Store(tmp_path).settings() == {"copies": "day"}
+    assert Store(tmp_path).settings()["copies"] == "day"
     with pytest.raises(ApiError, match="^when: "):
         agent.copy_settings({"when": "hourly"})
     for damaged in ("", "[]", '{"copies": 5}'):
@@ -431,6 +431,49 @@ def test_settings_saved_at_once_do_not_get_in_each_others_way(agent):
     for t in threads:
         t.join(20)
     assert failed == [] and agent.store.settings()["copies"] in copies.WHEN
+
+
+PLAIN = {"country": "", "engine": "patchright", "all": False}
+
+
+def test_what_new_profiles_start_with_is_kept_and_checked(agent, tmp_path):
+    assert agent.new_settings(None) == PLAIN
+    assert agent.new_settings({"country": "us", "all": True}) == {
+        **PLAIN,
+        "country": "us",
+        "all": True,
+    }
+    assert agent.new_settings({"engine": "chrome"})["country"] == "us"  # the rest stays
+    agent.copy_settings({"when": "never"})  # one file, two settings
+    kept = Store(tmp_path).settings()
+    assert kept["copies"] == "never"
+    assert kept["new_profiles"] == {"country": "us", "engine": "chrome", "all": True}
+    for wrong in (
+        {"country": "USA"},
+        {"country": None},
+        {"engine": "opera"},
+        {"all": "yes"},
+        {"x": 1},
+    ):
+        with pytest.raises(ApiError, match=f"^{next(iter(wrong))}: "):
+            agent.new_settings(wrong)
+    assert Store(tmp_path).settings() == kept
+
+
+def test_a_damaged_setting_costs_only_itself(agent, tmp_path):
+    said = {"copies": "day", "new_profiles": {"country": 5, "engine": "chrome", "all": "x"}}
+    (tmp_path / "settings.json").write_text(json.dumps(said))
+    assert agent.new_settings(None) == {**PLAIN, "engine": "chrome"}
+    assert agent.copy_settings(None)["when"] == "day"
+    for damaged in ("", "[]", '{"new_profiles": []}', '{"new_profiles": {"engine": []}}'):
+        (tmp_path / "settings.json").write_text(damaged)
+        assert agent.new_settings(None) == PLAIN
+
+
+def test_a_profile_made_by_a_script_does_not_get_them(agent):
+    agent.new_settings({"country": "us", "engine": "chrome"})
+    made = agent.create({"name": "by a script"})
+    assert (made["country"], made["engine"]) == ("", "patchright")
 
 
 def test_a_banned_account_is_named_as_one_on_a_shared_ip(agent):
