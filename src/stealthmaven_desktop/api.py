@@ -283,6 +283,7 @@ class Agent:
             raise ApiError(502, state["error"])
         if country := state.get("exit_country"):
             place = {"country": country, "city": state.get("exit_city"), "ip": state.get("ip")}
+            place["timezone"] = state.get("exit_timezone")
             if last.get("ip") == place["ip"] and "os" in last:
                 place["os"] = last["os"]
             self._checks[profile_id] = {"ok": True, **place, "at": time.time()}

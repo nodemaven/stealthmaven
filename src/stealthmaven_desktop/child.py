@@ -426,6 +426,7 @@ def run(root: Path, profile_id: str, lookup: bool = True, cdp: bool = False) -> 
                 "locale": ident.locale,
                 "exit_country": country,
                 "exit_city": exit_.city if exit_ else None,
+                "exit_timezone": exit_.timezone if exit_ else None,
                 "ip": exit_.ip if exit_ else None,
                 "started": time.time(),
                 "cookies_imported": imported,
