@@ -61,6 +61,19 @@ python packaging/build_portable.py python-3.13.17-embed-amd64.zip
   tabs came back; a start with `cdp` leaves that to the script. A SOCKS5 exit is not known, so it cannot be compared.
 - **History**: every opening with its IP (not for SOCKS5), and what was changed in the profile. It stays on
   this computer and goes with the profile when you delete it.
+- **Banned accounts**: mark a profile as banned, with the day, and it shows what a site
+  could see change in the 7 days before: location, IP, browser version, settings,
+  imported cookies, a copy you went back to, an IP you let two profiles share. These
+  are changes, not the cause. A banned profile is not started together with others.
+- **Copies**: when a browser closes, its cookies, logins and tabs are copied, without
+  caches, so that you can go back after a crash or an update damaged a profile. The last
+  two copies are kept, and the last one of each of three days; what was there before you
+  went back is kept for a week. They stay in the profile's
+  folder and are deleted with it. A browser that crashed is not copied, and nothing is
+  while less than 1 GB is free on the disk; the profile's history says so. Settings can
+  turn copies off.
+- **Several at once**: up to 500 numbered profiles with the same settings, each with an IP
+  of its own; with your own proxies, one address per line.
 - **System at the exit**: a site can tell from the first network packet whether the device
   behind an IP runs Windows or Android/Linux, whatever the browser says. A profile can ask
   for one of the two: a new profile looks for such an exit at its first start, for up to a
@@ -116,13 +129,16 @@ call("POST", f"profiles/{profile['id']}/stop")
 | Call | What it does |
 |---|---|
 | `GET`, `POST /api/v1/profiles` | list (`?folder=`, `?tag=`), create. Each profile carries its `status` and `check`, the last answer about its present proxy, `shared`, the profile of its site that was on its IP before, and `search` while an exit is being looked for |
-| `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data |
+| `GET`, `PATCH`, `DELETE /api/v1/profiles/<id>` | read, change, delete with its browser data. `banned` is the day of a ban, as in `2026-01-31` |
 | `POST /api/v1/profiles/<id>/start`, `/stop` | start waits until the browser is up; with `{"cdp": true}` it returns a DevTools endpoint. A start that fails answers 502 with the reason in `error` |
-| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running` |
+| `GET /api/v1/profiles/<id>/status` | `stopped` (after a start that failed, with `error` and `reason`: `failed`, `moved` to another country, `shared` when another profile of its site was opened from this IP, or `system` when no exit runs the one the profile asks for), `starting`, `installing` (the first start downloads the browser), `running`, `saving` (the browser has closed and is being copied) |
 | `POST /api/v1/profiles/<id>/check` | where the proxy exits |
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
 | `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
+| `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970 and at most 31 days apart, and `before`: the last opening before that |
+| `GET`, `POST /api/v1/profiles/<id>/copies` | the copies of its browser data; with `{"copy": "<id>"}`, go back to that one |
+| `GET`, `POST /api/v1/settings/copies` | when copies are made: `{"when": "close"}`, `day` or `never` |
 | `POST /api/v1/profiles/<id>/keep-ip` | let the profile share an IP with another one of its site: `{"ip": "192.0.2.7", "with": "<the other's id>"}` |
 | `POST /api/v1/profiles/<id>/new-exit` | ask the proxy for another exit. With `exit_os` set in the profile, look for one through that system for up to a minute; 502 when none is found |
 

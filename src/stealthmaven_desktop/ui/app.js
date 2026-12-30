@@ -9,6 +9,7 @@ const START_LIMIT = 10; // each browser takes several hundred MB
 const EMPTY = {
   id: "", name: "", site: "", country: "", exit_os: "", proxy_kind: "nodemaven", proxy_url: "", folder: "",
   engine: "patchright", tags: "", timezone: "", locale: "", notes: "", cookies: "",
+  count: "", proxies: "", // for several at once
 };
 
 let profiles = [];
@@ -28,12 +29,14 @@ let allNeeds = false;
 let allDetails = false;
 let past = {}; // {id, at, events, more, error}: the history of the selected profile, as of its event `at`
 let allPast = false;
+let prior = {}; // {id, key, events, before, error}: what came before the ban of the selected profile
+let copying = null; // {when, size, full}: the settings of copies, once they are read
 const marked = new Set();
 const busy = new Map(); // profile id -> what is being done with it
 let form = { ...EMPTY };
 let trouble = null; // {field, text} of the form
 let advanced = false;
-let fromFile = false;
+let how = "one"; // one | many | file: what the form makes
 let file = null; // {name, rows}
 let saving = false; // the form is being sent
 let importing = false; // profiles from a file are being made
@@ -73,6 +76,7 @@ const go = (to) => () => {
   view = to;
   open = menu = false;
   if (to !== "form") form = { ...EMPTY };
+  if (to === "settings") copying = null;
   scrollTo(0, 0);
   draw();
   if (document.activeElement === document.body) focusOn("title");
@@ -100,13 +104,17 @@ const wrongWith = (p) => (busy.has(p.id) ? null : problem(p, loginSaved));
 const isStopped = (p) => p.status.state === "stopped" && !busy.has(p.id) && !p.search;
 /** Whether all that the profile asks of its exit was seen in the last check. */
 const isKnown = (p) => freshCheck(p)?.ok === true && (!wantedOs(p) || !!freshCheck(p).os);
-const isReady = (p) => isStopped(p) && !wrongWith(p) && isKnown(p);
-const isUnchecked = (p) => isStopped(p) && !wrongWith(p) && !isKnown(p) && !isSocks(p);
+/** Whether something stands in the way of an account that is still in use. */
+const needsYou = (p) => !p.banned && wrongWith(p) !== null;
+const canStart = (p) => isStopped(p) && !p.banned && !wrongWith(p);
+const isReady = (p) => canStart(p) && isKnown(p);
+const isUnchecked = (p) => canStart(p) && !isKnown(p) && !isSocks(p);
 const KINDS = {
   all: ["All", () => true],
-  need: ["Need you", (p) => wrongWith(p) !== null],
+  need: ["Need you", needsYou],
   run: ["Running", (p) => p.status.state === "running"],
   ready: ["Ready", isReady],
+  banned: ["Banned", (p) => !!p.banned],
 };
 
 /**
@@ -127,7 +135,7 @@ function marks(p) {
 }
 
 const chain = (p) =>
-  p.proxy_kind === "none"
+  p.proxy_kind === "none" || p.banned
     ? null
     : el("span", { class: "chain", "aria-hidden": "true" }, marks(p).filter(Boolean).map((m) => el("i", { class: m })));
 
@@ -138,8 +146,11 @@ function state(p) {
   if (p.search && p.search.tried === null) return say("Checking the exit", "wait");
   if (p.search && wantedOs(p)) return say(`Looking for ${a(systemName(wantedOs(p)))} IP, ${p.search.tried} tried`, "wait");
   if (busy.has(p.id)) return say(busy.get(p.id).what, "wait");
-  if (s.state === "running") return el("span", { class: "badge" }, "Running");
+  const banned = p.banned && say(`Banned, ${dayOf(p.banned)}`, "bad");
+  if (s.state === "running") return el("span", {}, el("span", { class: "badge" }, "Running"), banned);
+  if (s.state === "saving") return say("Making a copy", "wait");
   if (s.state !== "stopped") return say("Starting", "wait");
+  if (banned) return banned;
   const wrong = wrongWith(p);
   if (wrong) return say(wrong.text, "bad");
   if (p.proxy_kind === "none") return say("No proxy: sites see this computer's IP", "wait");
@@ -168,12 +179,14 @@ function fix(p, wrong) {
 function action(p, where) {
   const k = { "data-k": `${where}:${p.id}` };
   const s = p.status.state;
+  if (s === "saving") return button("Wait", null, { ...k, disabled: true });
   if (s !== "stopped") {
     return button(s === "running" ? "Stop" : "Cancel", () => stop(p), { ...k, disabled: busy.get(p.id)?.what === "Stopping" });
   }
   if (busy.get(p.id)?.waits) return button("Cancel", () => unqueue(p.id), k);
   if (p.search) return button("Cancel", () => stop(p), k);
   if (busy.has(p.id)) return button(busy.get(p.id).what, null, { ...k, disabled: true });
+  if (p.banned) return button("What changed", () => choose(p), k);
   const wrong = wrongWith(p);
   if (!wrong) return button("Start", () => start(p), k);
   if (wrong.fix === "retry") return button("See why", () => choose(p), k);
@@ -230,7 +243,7 @@ function nothing(words) {
 }
 
 function needs(here) {
-  const all = here.map((p) => [p, wrongWith(p)]).filter(([, wrong]) => wrong);
+  const all = here.filter(needsYou).map((p) => [p, wrongWith(p)]);
   const noLogin = all.filter(([, wrong]) => wrong.fix === "login" && !loginSaved);
   const rows = all.filter((row) => !noLogin.includes(row));
   if (!all.length) return null;
@@ -256,7 +269,7 @@ function filterBar(here) {
   const checking = here.filter((p) => busy.get(p.id)?.checks).length;
   return el("div", { class: "bar" },
     el("div", { class: "pick", role: "group", "aria-label": "Show" },
-      Object.entries(KINDS).map(([k, [name, test]]) =>
+      Object.entries(KINDS).filter(([k, [, test]]) => k !== "banned" || kind === k || here.some(test)).map(([k, [name, test]]) =>
         button(`${name} ${here.filter(test).length}`, () => { kind = k; page = 0; draw(); }, { "data-k": `kind:${k}`, "aria-pressed": String(kind === k) }))),
     el("span", { class: "gap" }),
     checking ? el("span", {}, `Checking, ${checking} left`) : null,
@@ -269,9 +282,10 @@ function filterBar(here) {
 function bulkBar() {
   const chosen = profiles.filter((p) => marked.has(p.id));
   return el("div", { class: "bar" }, el("b", {}, `${marked.size} selected`),
-    button("Start", () => startMany(chosen.filter((p) => isStopped(p) && !wrongWith(p)), chosen.length), { "data-k": "bulk-start" }),
+    button("Start", () => startMany(chosen.filter(canStart), chosen.length), { "data-k": "bulk-start" }),
     button("Check", () => chosen.filter((p) => isStopped(p) && !isSocks(p)).forEach((p) => check(p, true)), { "data-k": "bulk-check" }),
     button("Move to group", () => askGroup(chosen), { "data-k": "bulk-group" }),
+    chosen.every((p) => p.banned) ? null : button("Mark as banned", () => askBan(chosen.filter((p) => !p.banned)), { "data-k": "bulk-ban" }),
     button("Delete", () => askDelete(chosen), { "data-k": "bulk-delete" }),
     button("Clear", () => { marked.clear(); draw(); }, { class: "plain", "data-k": "bulk-clear" }));
 }
@@ -316,7 +330,7 @@ function side(p) {
   const free = isStopped(p);
   const buttons = [];
   if (!free) buttons.push(action(p, "side"));
-  else if (!wrong) buttons.push(button("Start", () => start(p), { class: "main", "data-k": `side:${p.id}` }));
+  else if (!wrong) buttons.push(button("Start", () => start(p), { class: p.banned ? null : "main", "data-k": `side:${p.id}` }));
   else {
     buttons.push(button(fixName(p, wrong), fix(p, wrong), { class: "main", "data-k": `side:${p.id}` }));
     // Safe: a start asks the proxy itself, and opens nothing without its answer.
@@ -344,10 +358,16 @@ function side(p) {
               item("Import cookies", () => importCookies(p)),
               item("Change IP", () => askNewIp(p), !canChangeIp(p) || busy.has(p.id), "This proxy has one IP only"),
               p.pinned_country && !p.country ? item("Forget the country", () => askForget(p)) : null,
+              item("Duplicate", () => duplicate(p)),
+              item("Go back to a copy", () => askCopy(p), running, "Stop the profile first"),
+              p.banned
+                ? item("Remove the ban mark", () => during(p, { what: "Saving" }, () => api("PATCH", `profiles/${p.id}`, { banned: "" })))
+                : item("Mark as banned", () => askBan([p])),
               item("Delete", () => askDelete([p]), running, "Stop the profile first"))
           : null)),
     wrong && wrong.at === null ? alert("The browser did not start", wrong.why) : null,
     p.status.state === "running" && p.status.error ? alert("Not all cookies were taken", p.status.error) : null,
+    ...(p.banned ? beforeBan(p) : []),
     el("h3", {}, "Checks"), ...checks(p, wrong, at),
     el("h3", {}, "Details"),
     el("div", { class: "pick", role: "group", "aria-label": "Details shown" },
@@ -402,6 +422,10 @@ function told(e, before, now) {
   if (e.kind === "shared") return [`Not opened: same IP as ${e.other || "a deleted profile"}`, e.ip];
   if (e.kind === "new-ip") return ["Asked for a new IP"];
   if (e.kind === "kept") return ["Allowed to share an IP", e.ip];
+  if (e.kind === "cookies") return ["Cookies imported", String(e.count)];
+  if (e.kind === "no-copy") return ["No copy made at close", e.why];
+  if (e.kind === "restored") return ["Went back to a copy", `made: ${ago(e.copied)}` + (e.unread ? `; files of before that could not be read and kept: ${e.unread}` : "")];
+  if (e.kind === "banned") return e.day ? ["Marked as banned", `on ${dayOf(e.day)}`] : ["Ban mark removed"];
   if (e.kind === "country") return e.country ? [`${country(e.country)} accepted`] : ["Country forgotten"];
   return [e.kind];
 }
@@ -447,6 +471,85 @@ async function loadPast(p, before) {
     mine.error = e.message;
   }
   if (past === mine) drawList();
+}
+
+// What came before a ban
+
+const DAYS_BEFORE = 7;
+const dayOf = (day) => new Date(`${day}T12:00`).toLocaleDateString("en-GB",
+  { day: "numeric", month: "short", ...(day.startsWith(`${new Date().getFullYear()}-`) ? {} : { year: "numeric" }) });
+
+/** The start of the day so many days from that one, in seconds. */
+function daysFrom(day, days) {
+  const at = new Date(`${day}T00:00`);
+  at.setDate(at.getDate() + days);
+  return Math.floor(at / 1000);
+}
+
+/** The settings of a profile that a site can notice. */
+const NOTICED = ["site", "engine", "proxy_kind", "proxy_url", "country", "exit_os", "timezone", "locale"];
+
+/** What a site could see change, the newest first: {at, text}. An opening counts when it
+ * differs from the one before it, and a start that did not open does not count. Imported
+ * cookies and a copy gone back to are another session to the site, and an IP shared by
+ * permission is two accounts in one place. */
+function changesIn({ events, before }) {
+  const rows = [];
+  let last = before;
+  for (const e of [...events].reverse()) {
+    const say = (...text) => rows.unshift({ at: e.at, text: text.filter(Boolean).join(", ") });
+    if (e.kind === "opened" || e.kind === "ip") {
+      if (!e.up) continue;
+      if (!last) say("First opening in the history");
+      else {
+        const [was, is] = [last.browser, e.browser].map((v) => parseInt(v, 10));
+        if (last.country && e.country && last.country !== e.country) say(`Location moved from ${country(last.country)} to ${country(e.country)}`);
+        else if (last.city && e.city && last.city !== e.city) say(`City changed from ${last.city} to ${e.city}`);
+        else if (last.ip && e.ip && last.ip !== e.ip) say("New IP, same place");
+        if (was && is && was !== is) say(`Browser changed from version ${was} to ${is}`);
+      }
+      last = { ...last, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v)) };
+    } else if (e.kind === "changed") {
+      const seen = e.fields.filter((f) => NOTICED.includes(f));
+      if (seen.length) say(...told({ ...e, fields: seen }));
+    } else if (["kept", "country", "cookies", "restored"].includes(e.kind)) say(...told(e));
+  }
+  return rows;
+}
+
+function beforeBan(p) {
+  const key = `${p.banned} ${p.last_event}`;
+  if (prior.id !== p.id || prior.key !== key) loadPrior(p, key);
+  const head = el("h3", {}, `In the ${DAYS_BEFORE} days before the ban`);
+  if (prior.error) {
+    return [head, el("p", { class: "sub" }, `The history could not be read: ${prior.error} `, button("Try again", () => { prior = {}; draw(); }, { class: "plain", "data-k": "retry-prior" }))];
+  }
+  if (!prior.events) return [head, el("p", { class: "sub" }, "Loading")];
+  // What was done after the account was marked is no part of what led to it.
+  const mark = prior.events.find((e) => e.kind === "banned" && e.day === p.banned);
+  const events = prior.events.filter((e) => !mark || e.id < mark.id);
+  const rows = changesIn({ events, before: prior.before });
+  const openings = events.filter((e) => (e.kind === "opened" || e.kind === "ip") && e.up);
+  const opened = openings.length || prior.before?.until >= daysFrom(p.banned, -DAYS_BEFORE);
+  const compared = [prior.before, ...openings].filter(Boolean);
+  const unknown = [compared.every((e) => e.ip) ? "" : "IP and place", compared.every((e) => e.browser) ? "" : "browser version"].filter(Boolean);
+  return [head,
+    rows.length
+      ? el("ul", { class: "past" }, rows.map((r) => el("li", {}, el("span", {}, r.text), el("span", { class: "sub" }, ago(r.at)))))
+      : null,
+    el("p", { class: "sub" }, rows.length ? "These are changes, not proof of the cause."
+      : opened ? "The app noticed no change." : "The profile was not opened then."),
+    opened && unknown.length ? el("p", { class: "sub" }, `Not known for every opening: ${unknown.join(", ")}.`) : null].filter(Boolean);
+}
+
+async function loadPrior(p, key) {
+  const mine = (prior = { ...(prior.id === p.id ? prior : {}), id: p.id, key, error: null });
+  try {
+    Object.assign(mine, await api("GET", `profiles/${p.id}/history?from=${daysFrom(p.banned, -DAYS_BEFORE)}&to=${daysFrom(p.banned, 1)}`));
+  } catch (e) {
+    mine.error = e.message;
+  }
+  if (prior === mine) drawList();
 }
 
 const alert = (title, text, role) => el("div", { class: "alert", role }, el("b", {}, title), el("p", {}, text));
@@ -518,7 +621,7 @@ function startMany(list, asked) {
   if (list.length > START_LIMIT) {
     return toast(`${list.length} browsers at once need a lot of memory. Select up to ${START_LIMIT}.`);
   }
-  if (asked) toast(`Starting ${list.length} of ${asked}` + (list.length < asked ? ". The others run already or need you" : ""));
+  if (asked) toast(`Starting ${list.length} of ${asked}` + (list.length < asked ? ". The others run already, need you or are banned" : ""));
   marked.clear();
   list.forEach(start);
 }
@@ -627,6 +730,44 @@ function askDelete(chosen) {
     }, true);
 }
 
+function askBan(chosen) {
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  const day = el("input", { type: "date", id: "ban-day", value: today, max: today, required: true });
+  const one = chosen.length === 1;
+  ask(one ? `Mark ${chosen[0].name} as banned?` : `Mark ${chosen.length} profiles as banned?`,
+    el("div", {},
+      el("p", {}, `${one ? "The profile stays, and shows" : "The profiles stay, and each shows"} what changed in the ${DAYS_BEFORE} days before.`),
+      el("label", { for: "ban-day" }, "Day of the ban"), " ", day),
+    "Mark as banned",
+    async () => {
+      const failed = await each(chosen, (p) => api("PATCH", `profiles/${p.id}`, { banned: day.value }));
+      toast(failed || (one ? `${chosen[0].name} is marked as banned` : `Marked ${chosen.length}`));
+    });
+}
+
+const inMb = (bytes) => (bytes < 1e6 ? "under 1 MB" : bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
+
+async function askCopy(p) {
+  let found;
+  try {
+    found = (await api("GET", `profiles/${p.id}/copies`)).copies;
+  } catch (e) {
+    return toast(`${p.name}: ${e.message}`);
+  }
+  if (!found.length) return toast(`${p.name} has no copies yet. Settings say when they are made`);
+  const chosen = el("select", { id: "copy", style: "width: 100%" }, found.map((c) =>
+    el("option", { value: c.id }, `${ago(c.at)}, ${inMb(c.size)}${c.undo ? ", before you went back" : ""}`)));
+  ask("Go back to a copy?", el("div", {},
+    el("label", { for: "copy", style: "display: block; margin-bottom: 6px" }, `Copies of ${p.name}`), chosen,
+    el("p", {}, "Cookies, logins, tabs and browsing history become what they were then. Settings and the IP stay. A site may ask for a login again."),
+    el("p", {}, "What the profile holds now is kept as a copy for a week.")),
+  "Go back", () => during(p, { what: "Going back" }, async () => {
+    await api("POST", `profiles/${p.id}/copies`, { copy: chosen.value });
+    toast(`${p.name} is back at that copy`);
+  }));
+}
+
 function askGroup(chosen) {
   const input = el("input", { "aria-label": "Group", list: "groups", autofocus: true, style: "width: 100%" });
   ask("Move to group", el("div", {}, input, groups(), el("p", { class: "sub" }, "A new name makes a new group. Empty takes them out of their group.")), "Move",
@@ -653,17 +794,29 @@ async function each(list, work) {
 function newProfile() {
   form = { ...EMPTY, folder };
   trouble = null;
-  advanced = fromFile = false;
+  advanced = false;
+  how = "one";
   file = null;
   go("form")();
   focusOn("name");
 }
 
+const formOf = (p) => ({ ...Object.fromEntries(Object.keys(EMPTY).map((k) => [k, p[k] ?? ""])), tags: p.tags.join(", ") });
+
+/** A new profile with the settings of this one: its own IP, no cookies, no notes. */
+function duplicate(p) {
+  newProfile();
+  form = { ...formOf(p), id: "", name: `${p.name.slice(0, 94)}, copy`, notes: "" };
+  form.proxy_url = ""; // its password is not known here, and most have one IP, which is taken
+  advanced = !!(p.timezone || p.locale || p.engine !== "patchright");
+  draw();
+  focusOn("name");
+}
+
 function edit(p) {
-  form = Object.fromEntries(Object.keys(EMPTY).map((k) => [k, p[k] ?? ""]));
-  form.tags = p.tags.join(", ");
+  form = formOf(p);
   trouble = null;
-  fromFile = false;
+  how = "one";
   advanced = !!(p.timezone || p.locale || p.engine !== "patchright");
   go("form")();
   focusOn("name");
@@ -693,18 +846,30 @@ function formView() {
   const known = COUNTRIES.some(([c]) => c === form.country) || !form.country;
   const countries = [["", "Any country"], ...(known ? [] : [[form.country, country(form.country)]]), ...COUNTRIES];
   const socks = form.proxy_url.trim().startsWith("socks5:");
-  const tab = (name, value) => button(name, () => { fromFile = value; draw(); }, { "data-k": `tab:${value}`, "aria-pressed": String(fromFile === value) });
+  const many = how === "many";
+  const tab = (name, value) => button(name, () => {
+    how = value;
+    trouble = null;
+    if (value === "many" && form.proxy_kind === "none") form.proxy_kind = "nodemaven"; // they would share one IP
+    draw();
+  }, { "data-k": `tab:${value}`, "aria-pressed": String(how === value) });
   const head = [
     button("Back to profiles", go("list"), { class: "link", style: "margin-bottom: 12px" }),
     el("div", { class: "top", style: "max-width: 720px" }, title(form.id ? "Edit profile" : "New profile"),
-      form.id ? null : el("div", { class: "pick", role: "group", "aria-label": "How" }, tab("One", false), tab("From a file", true))),
+      form.id ? null : el("div", { class: "pick", role: "group", "aria-label": "How" }, tab("One", "one"), tab("Several", "many"), tab("From a file", "file"))),
   ];
-  if (fromFile) return [...head, importView()];
-  return [...head, el("form", { class: "panel", novalidate: true, onsubmit: (e) => { e.preventDefault(); save(!form.id && e.submitter?.value !== "only"); } },
-    field("name", "Name", input({ maxlength: "100" })),
+  if (how === "file") return [...head, importView()];
+  const submit = (e) => { e.preventDefault(); many ? saveSeveral() : save(!form.id && e.submitter?.value !== "only"); };
+  const redrawn = (more) => (attrs) => el("input", { ...attrs, ...more, oninput: (e) => { attrs.oninput(e); draw(); } });
+  const names = many ? severalNames(2) : [];
+  return [...head, el("form", { class: "panel", novalidate: true, onsubmit: submit },
+    many
+      ? field("name", "Name", redrawn({ maxlength: "95" }), `Numbers are added: ${names.join(", ")}.`)
+      : field("name", "Name", input({ maxlength: "100" })),
+    many ? field("count", "How many", redrawn({ inputmode: "numeric", autocomplete: "off" }), "Each gets its own IP and cookies.") : null,
     field("site", "Site", input({ placeholder: "facebook.com", autocomplete: "off", spellcheck: "false" }),
       "Opens at start. Also used to warn you when two accounts of one site have the same IP."),
-    field("proxy_kind", "Proxy", choice([["nodemaven", "NodeMaven"], ["custom", "My own proxy"], ["none", "No proxy"]], true),
+    field("proxy_kind", "Proxy", choice([["nodemaven", "NodeMaven"], ["custom", "My own proxy"], ...(many ? [] : [["none", "No proxy"]])], true),
       { nodemaven: "Home IP. It can change now and then, as at home. In another country the profile does not open.",
         custom: "The password goes to the system's password store, never to a file.",
         none: "Sites will see this computer's own IP. Fine for one account, not for several." }[form.proxy_kind]),
@@ -715,7 +880,11 @@ function formView() {
       ? field("exit_os", "System at the exit", choice([["", "Any"], ...Object.entries(SYSTEMS)]),
           `Sites can see which system the device behind the IP runs. ${HOST ? `Your browser says ${HOST}. ` : ""}Finding such an IP can take a minute.`)
       : null,
-    form.proxy_kind === "custom"
+    form.proxy_kind === "custom" && many
+      ? field("proxies", "Proxy addresses", (attrs) => el("textarea", { ...attrs, rows: "5", autocomplete: "off", spellcheck: "false", placeholder: "host:port:login:password" }),
+          "One per line, one for each profile. A single address with {session} in it serves all of them.")
+      : null,
+    form.proxy_kind === "custom" && !many
       ? field("proxy_url", "Proxy address", input({ placeholder: "host:port:login:password", autocomplete: "off", spellcheck: "false" }),
           form.id ? "The saved password stays while the address is the same." : "Also http://login:password@host:port. SOCKS5 works without a login only.")
       : null,
@@ -728,12 +897,13 @@ function formView() {
       el("datalist", { id: "zones" }, Intl.supportedValuesOf("timeZone").map((z) => el("option", { value: z }))),
       field("locale", "Language", input({ placeholder: "From the location" }), "For example en-US."),
       field("tags", "Tags", input(), "Separate with commas."),
-      form.id ? null : field("cookies", "Cookies", area, "Paste JSON or cookies.txt."),
+      form.id || many ? null : field("cookies", "Cookies", area, "Paste JSON or cookies.txt."),
       field("notes", "Notes", area)),
     trouble && !trouble.field ? alert("Not saved", trouble.text, "alert") : null,
     el("div", { class: "buttons" },
-      el("button", { class: "main", disabled: saving, "data-k": "save" }, form.id ? "Save" : "Create and open"),
-      form.id ? null : el("button", { value: "only", disabled: saving, "data-k": "only" }, "Only create"),
+      el("button", { class: "main", disabled: saving, "data-k": "save" },
+        many ? (saving ? "Creating" : `Create ${howMany() ? count(howMany(), "profile") : "profiles"}`) : form.id ? "Save" : "Create and open"),
+      form.id || many ? null : el("button", { value: "only", disabled: saving, "data-k": "only" }, "Only create"),
       button("Cancel", go("list"), { class: "plain" })))];
 }
 
@@ -746,6 +916,93 @@ function blamed(text) {
   return { field: "", text };
 }
 
+/** What the API takes, from what the form holds. */
+function bodyOf({ id, cookies, count, proxies, ...body }) {
+  for (const k of ["folder", "site", "timezone", "locale"]) body[k] = body[k].trim();
+  body.tags = body.tags.split(",").map((t) => t.trim()).filter(Boolean);
+  if (body.proxy_kind !== "nodemaven") body.country = body.exit_os = "";
+  body.proxy_url = body.proxy_kind === "custom" ? body.proxy_url.trim() : "";
+  return body;
+}
+
+// Several at once
+
+const MANY = 500;
+const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/** How many the form asks for, 0 when that is no number to go by. */
+function howMany() {
+  const n = Number(form.count);
+  return Number.isInteger(n) && n >= 1 && n <= MANY ? n : 0;
+}
+
+/** The next names nobody has: the form's name and a number. */
+function severalNames(n) {
+  const taken = new Set(profiles.map((p) => p.name));
+  const names = [];
+  for (let i = 1; names.length < n; i++) {
+    const name = `${form.name.trim() || "Shop"} ${i}`;
+    if (!taken.has(name)) names.push(name);
+  }
+  return names;
+}
+
+/** What is wrong with the proxies for `n` profiles, or "". Repeats no address: it may hold
+ * a password. */
+function wrongProxies(proxies, n) {
+  if (proxies.length === 1 && proxies[0].includes("{session}")) return "";
+  if (proxies.length !== n) return `${proxies.length} ${proxies.length === 1 ? "address" : "addresses"} for ${count(n, "profile")}`;
+  const again = proxies.findIndex((p, i) => !p.includes("{session}") && proxies.indexOf(p) !== i);
+  return again < 0 ? "" : `Line ${again + 1} repeats line ${proxies.indexOf(proxies[again]) + 1}: two profiles would have one IP`;
+}
+
+/** Creates them one by one and stops at the first that fails: the form then holds the rest. */
+async function saveSeveral() {
+  if (saving) return;
+  const mine = form;
+  const n = howMany();
+  const custom = form.proxy_kind === "custom";
+  const proxies = custom ? form.proxies.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+  const stopAt = (field, text) => { trouble = { field, text }; draw(); focusOn(field); };
+  if (!form.name.trim()) return stopAt("name", "Give them a name, for example the shop");
+  if (!n) return stopAt("count", `A number from 1 to ${MANY}`);
+  if (custom && wrongProxies(proxies, n)) return stopAt("proxies", wrongProxies(proxies, n));
+  const names = severalNames(n);
+  const body = bodyOf(form);
+  const one = proxies.length === 1;
+  let made = 0;
+  let failed = "";
+  saving = true;
+  trouble = null;
+  draw();
+  try {
+    for (; made < n; made++) {
+      await api("POST", "profiles", { ...body, name: names[made], proxy_url: custom ? proxies[one ? 0 : made] : "" });
+    }
+  } catch (e) {
+    failed = e.message;
+  }
+  saving = false;
+  toast(`Created ${made} of ${n}` + (failed ? `. ${names[made]}: ${failed}` : ""));
+  if (form !== mine || view !== "form") return refresh(true);
+  if (!failed) {
+    if (folder && folder !== body.folder) folder = "";
+    query = "";
+    kind = "all";
+    await refresh(true);
+    return go("list")();
+  }
+  form.count = String(n - made);
+  if (custom && !one) form.proxies = proxies.slice(made).join("\n");
+  const about = blamed(failed);
+  if (about.field === "proxy_url") about.field = "proxies";
+  if (about.field === "engine") advanced = true;
+  trouble = { ...about, text: `${made ? `${made} of ${n} created. ` : ""}${names[made]}: ${about.text}` };
+  await refresh(true);
+  draw();
+  $("[aria-invalid=true]")?.focus();
+}
+
 async function save(openIt) {
   if (saving) return;
   const mine = form;
@@ -755,12 +1012,8 @@ async function save(openIt) {
     draw();
     return focusOn("name");
   }
-  const { id, cookies, ...body } = form;
-  for (const k of ["folder", "site", "timezone", "locale"]) body[k] = body[k].trim();
-  body.name = name;
-  body.tags = form.tags.split(",").map((t) => t.trim()).filter(Boolean);
-  if (body.proxy_kind !== "nodemaven") body.country = body.exit_os = "";
-  body.proxy_url = body.proxy_kind === "custom" ? body.proxy_url.trim() : "";
+  const { id, cookies } = form;
+  const body = { ...bodyOf(form), name };
   saving = true;
   draw();
   try {
@@ -918,8 +1171,39 @@ const first = () => [
     loginFields(),
     el("div", { class: "buttons" }, el("button", { class: "main" }, "Save and create a profile"),
       button("Use my own proxy", () => { newProfile(); form.proxy_kind = "custom"; draw(); }, { class: "plain" }),
-      button("Import from a file", () => { newProfile(); fromFile = true; draw(); }, { class: "plain" }))),
+      button("Import from a file", () => { newProfile(); how = "file"; draw(); }, { class: "plain" }))),
 ];
+
+const COPY_WHEN = [["close", "Every time a profile closes"], ["day", "Once a day"], ["never", "Never"]];
+
+let copyingAsked = Promise.resolve(); // one request after another: the last choice is the one that stays
+
+function loadCopying(when) {
+  const mine = (copying = copying || {});
+  const asked = (copyingAsked = copyingAsked.then(async () => {
+    try {
+      Object.assign(mine, { error: "" }, await (when ? api("POST", "settings/copies", { when }) : api("GET", "settings/copies")));
+      if (when && asked === copyingAsked) toast("Saved");
+    } catch (e) {
+      mine.error = e.message;
+    }
+    if (copying === mine && asked === copyingAsked && view === "settings") draw();
+  }));
+}
+
+function copiesPanel() {
+  if (!copying) loadCopying();
+  return el("div", { class: "panel" }, el("h2", {}, "Copies of your profiles"),
+    el("p", {}, "Cookies, logins and tabs, kept on this computer for when a crash or an update damages a profile. The last two are kept, and the last one of each of three days. To go back, open the More menu of a profile."),
+    copying.when
+      ? el("div", { class: "field" }, el("label", { for: "copies-when" }, "Make a copy"),
+          el("select", { id: "copies-when", "data-k": "copies-when", value: copying.when, onchange: (e) => loadCopying(e.target.value) },
+            COPY_WHEN.map(([value, name]) => el("option", { value }, name))),
+          el("small", {}, copying.size ? `They take ${inMb(copying.size)}.` : "There are none yet."))
+      : null,
+    copying.full ? alert("The disk is almost full", "No copies are made until there is more room.") : null,
+    copying.error ? alert("Not read or saved", copying.error, "alert") : null);
+}
 
 const settings = () => [
   el("div", { class: "top" }, title("Settings")),
@@ -928,6 +1212,7 @@ const settings = () => [
     el("p", {}, loginSaved ? "A login is saved. Fill this in to replace it." : "No login is saved. Profiles with a NodeMaven proxy cannot open."),
     loginFields(),
     el("div", { class: "buttons" }, el("button", { class: "main" }, "Save"))),
+  copiesPanel(),
   el("div", { class: "panel" }, el("h2", {}, "Always on"),
     el("p", { style: "margin-bottom: 0" }, "A profile does not open when its proxy does not answer, or when it exits in another country. Otherwise the site would see a sudden move. SOCKS5 proxies are the exception: they cannot be checked.")),
   el("div", { class: "panel" }, el("h2", {}, "What is asked outside"),

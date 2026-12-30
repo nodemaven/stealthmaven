@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from stealthmaven.geo import Exit
-from stealthmaven_desktop import child, history
+from stealthmaven_desktop import child, copies, history
 from stealthmaven_desktop.api import Agent, ApiError
 from stealthmaven_desktop.keystore import MemoryBackend, Secrets
 from stealthmaven_desktop.runner import Runner
@@ -659,3 +659,61 @@ def test_a_step_of_the_schema_and_its_number_go_in_together(tmp_path, monkeypatc
     monkeypatch.setattr(module, "_SCHEMA", steps)
     again = Store(tmp_path)
     assert again.get(p.id).name == "old" and again.history(p.id) == []
+
+
+def test_a_close_leaves_a_copy_and_the_history_what_was_there(store, two, launched, monkeypatch):
+    from stealthmaven import useragent
+
+    folder = store.profile_dir(two[0].id)
+    old = folder / "user-data"
+    (old / "Cookies").write_text("x")
+    old.rename(folder / "user-data.old")  # going back was cut short here
+    monkeypatch.setattr(copies, "SPARE", 0)
+    monkeypatch.setattr(useragent, "running_version", lambda context: "159.0.1.2")
+    monkeypatch.setattr(child, "load_into", lambda *a: (3, []))
+    states = []
+    monkeypatch.setattr(child, "_write", lambda path, data: states.append(data["state"]))
+    assert child.run(store.root, two[0].id) == 0
+    assert (old / "Cookies").read_text() == "x"
+    assert len(copies.listed(folder)) == 1 and states == ["running", "saving"]
+    cookies, opened = store.history(two[0].id)
+    assert (cookies["kind"], cookies["count"]) == ("cookies", 3)
+    assert opened["browser"] == "159.0.1.2"
+    store.set_copies("never")
+    launched[0].append(exit_())
+    child.run(store.root, two[0].id)
+    assert len(copies.listed(folder)) == 1
+
+
+def test_an_error_of_going_back_names_no_path(agent, two, monkeypatch):
+    folder = agent.store.profile_dir(two[0].id)
+    (folder / "user-data" / "Cookies").write_text("x")
+    monkeypatch.setattr(copies, "SPARE", 0)
+    name = copies.make(folder)
+
+    def held(*_, **__):
+        raise PermissionError(13, "Permission denied", str(folder))
+
+    monkeypatch.setattr(copies, "go_back", held)
+    with pytest.raises(ApiError) as said:
+        agent.copies(two[0].id, {"copy": name})
+    assert str(said.value) == "could not go back, nothing was changed: Permission denied"
+
+
+def test_a_crash_leaves_no_copy_and_the_history_says_so(store, two, launched):
+    preferences = store.profile_dir(two[0].id) / "user-data" / "Default" / "Preferences"
+    preferences.parent.mkdir()
+    preferences.write_text('{"profile": {"exit_type": "Crashed"}}')
+    child.run(store.root, two[0].id)
+    said = store.history(two[0].id)[0]
+    assert (said["kind"], said["why"]) == ("no-copy", "the browser did not close in order")
+    assert copies.listed(store.profile_dir(two[0].id)) == []
+
+
+def test_an_ip_change_in_an_open_browser_keeps_its_version(store, two):
+    store.open_from(two[0], IP, browser="158.0.1.2")
+    [event] = store.history(two[0].id)
+    store.mark(event["id"], up=True)
+    store.moved_to(two[0], OTHER_IP)
+    now = store.history(two[0].id)[0]
+    assert (now["kind"], now["ip"], now["browser"]) == ("ip", OTHER_IP, "158.0.1.2")
