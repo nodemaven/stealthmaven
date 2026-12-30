@@ -1011,7 +1011,10 @@ def test_of_two_quick_choices_the_last_one_stays(app, window):
     when = page.get_by_label("Make a copy")
     when.select_option(label="Never")
     when.select_option(label="Once a day")
-    page.wait_for_timeout(300)
+    deadline = time.monotonic() + 8
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    page.wait_for_timeout(300)  # a second request, if one was sent, gets there first
     held[0].continue_()
     page.get_by_text("Saved", exact=True).wait_for()
     page.wait_for_timeout(500)
