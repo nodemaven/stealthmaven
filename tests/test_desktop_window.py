@@ -992,7 +992,7 @@ def test_when_copies_are_made_is_set_in_settings(app, window):
     when.wait_for()
     assert when.input_value() == "close"
     when.select_option(label="Never")
-    page.get_by_text("Saved").wait_for()
+    page.get_by_text("Saved", exact=True).wait_for()
     assert app.store.settings()["copies"] == "never"
 
 
