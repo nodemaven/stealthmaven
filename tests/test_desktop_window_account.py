@@ -59,6 +59,16 @@ def keyed(app, said):  # noqa: F811
     return app
 
 
+def offered(page, city):
+    """Wait until a city is there to choose. Asked again and again: the browser driver's own
+    wait for an option may miss it when the machine is busy."""
+    option = page.locator("option", has_text=city)
+    deadline = time.monotonic() + 15
+    while not option.count() and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    assert option.count() == 1
+
+
 def new_profile(page, name="Shop"):
     page.get_by_role("button", name="New profile").first.click()
     page.get_by_label("Name", exact=True).fill(name)
@@ -142,7 +152,7 @@ def test_another_country_forgets_the_city(keyed, window):  # noqa: F811
     page.get_by_role("button", name="Edit").first.click()
     assert page.get_by_label("City").input_value() == "new_york/new_york_city"
     page.get_by_label("Country").select_option(label="Germany")
-    page.locator("option", has_text="Berlin, Land Berlin").wait_for(state="attached")
+    offered(page, "Berlin, Land Berlin")
     assert page.get_by_label("City").input_value() == ""
     page.get_by_role("button", name="Save").first.click()
     row(page, "a").wait_for()
@@ -158,7 +168,7 @@ def test_the_form_can_be_filled_in_while_the_cities_load(keyed, said, window):  
     page.get_by_text("Loading the cities").wait_for()
     page.get_by_label("Name", exact=True).focus()
     page.keyboard.type("Sh")
-    page.locator("option", has_text="Chicago, Illinois").wait_for(state="attached")
+    offered(page, "Chicago, Illinois")
     page.keyboard.type("op")  # the focus is still in the name
     assert page.get_by_label("Name", exact=True).input_value() == "Shop"
 
@@ -195,6 +205,31 @@ def test_an_ip_in_another_city_is_told_and_not_a_problem(keyed, window):  # noqa
     row(page, "a").get_by_text("Ready").wait_for()
     row(page, "a").get_by_role("button", name="a", exact=True).click()
     page.get_by_text("You asked for New York City").wait_for()
+
+
+def test_one_city_written_in_two_ways_is_one(keyed, window):  # noqa: F811
+    p = keyed.add("a", country="br", region="sao_paulo", city="sao_paulo", pinned_country="br")
+    good = {"ok": True, "ip": "192.0.2.1", "country": "br", "city": "S\u00e3o Paulo"}
+    keyed.agent._checks[p.id] = {**good, "at": time.time()}
+    page = window()
+    row(page, "a").get_by_text("Ready").wait_for()
+    row(page, "a").get_by_role("button", name="a", exact=True).click()
+    page.locator("#side").get_by_text("S\u00e3o Paulo, Brazil").first.wait_for()
+    assert page.get_by_text("You asked for").count() == 0
+
+
+@pytest.mark.parametrize("ip, port", [("2001:db8::7", 8000), ("192.0.2.7", 80)])
+def test_a_profile_on_a_static_ip_is_in_one_list_only(keyed, said, window, ip, port):  # noqa: F811
+    said["static"] = [{**static(7), "ip": ip, "port": port}, static(8, protocol="")]
+    host = f"[{ip}]" if ":" in ip else ip
+    keyed.add("a", proxy_kind="custom", proxy_url=f"http://user@{host}:{port}")
+    page = window()
+    page.get_by_role("button", name="Proxies").click()
+    page.locator("tr", has_text=ip).get_by_role("button", name="a", exact=True).wait_for()
+    page.get_by_text("None. To use one").wait_for()
+    other = page.locator("tr", has_text="192.0.2.8")
+    assert other.get_by_role("button").count() == 0
+    assert other.get_by_text("Not known to be an HTTP proxy").count() == 1
 
 
 def test_static_ips_and_a_profile_on_one(keyed, said, window):  # noqa: F811
@@ -322,7 +357,7 @@ def test_a_region_alone_is_seen_and_can_be_taken_off(keyed, window):  # noqa: F8
     row(page, "a").get_by_role("button", name="a", exact=True).click()
     page.locator("#side").get_by_text("Any city in New York").wait_for()
     page.get_by_role("button", name="Edit").first.click()
-    page.locator("option", has_text="Chicago, Illinois").wait_for(state="attached")
+    offered(page, "Chicago, Illinois")
     assert page.get_by_label("City").input_value() == "new_york/"
     page.get_by_label("City").select_option(label="Any city")
     page.get_by_role("button", name="Save").first.click()
@@ -357,3 +392,11 @@ def test_places_in_a_file_of_profiles(keyed, window):  # noqa: F811
     assert read[0]["body"]["region"] == "Ohio" and read[1]["body"]["city"] == "New York City"
     assert "needs its country" in read[2]["notes"][0] and "region" in read[3]["notes"][0]
     assert "left out" in read[4]["notes"][0] and "region" not in read[4]["body"]
+    page.get_by_role("button", name="New profile").first.click()
+    page.get_by_role("button", name="From a file").click()
+    data = "\n".join(rows).encode()
+    page.locator("#f-file").set_input_files(
+        {"name": "a.csv", "mimeType": "text/csv", "buffer": data}
+    )
+    page.get_by_text("Ohio, United States", exact=True).wait_for()
+    page.get_by_text("New York City, New York, United States", exact=True).wait_for()

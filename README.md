@@ -155,9 +155,9 @@ call("POST", f"profiles/{profile['id']}/stop")
 | `POST /api/v1/profiles/<id>/cookies` | queue cookies: `{"text": "<file content>"}`. `409` with `same` when another profile has these cookies; `"anyway": true` queues them all the same |
 | `POST /api/v1/profiles/<id>/export-cookies` | save the cookies of an open profile as a file in Downloads: `file` with its folder, `count` |
 | `POST /api/v1/profiles/<id>/repin` | accept another country: `{"country": "pl"}` for that one, no body for the one the next start gets |
-| `GET /api/v1/account` | `key`: whether a dashboard key is saved; `left`: the traffic in bytes, as of `at`; `frozen`; `same`: whether the key is of the saved proxy login; `error`. `?ask=0` answers at once with what is known |
+| `GET /api/v1/account` | `key`: whether there is a dashboard key, a saved one or `NODEMAVEN_APIKEY`; `left`: the traffic in bytes, as of `at`; `frozen`; `same`: whether the key is of the saved proxy login; `error`. `?ask=0` answers at once with what is known |
 | `GET /api/v1/cities?country=us` | the cities to choose from: `city` and `region` as a profile takes them, their names, and `many` where there are many IPs |
-| `GET /api/v1/static-ips` | the account's static IPs, without their passwords, each with its `profiles`; `unread`: how many orders could not be read. A new profile gets one with `"static_ip": "<order>/<id>"` |
+| `GET /api/v1/static-ips` | the account's static IPs, without their passwords, each with its `profiles` and `expires`, when it is paid until; `unread`: how many orders could not be read. A new profile gets one with `"static_ip": "<order>/<id>"` |
 | `GET /api/v1/profiles/<id>/history` | its openings and changes, the newest first, 200 at a time: `more` says whether there are older ones, `?before=<event id>` gives them |
 | `GET /api/v1/profiles/<id>/history?from=<time>&to=<time>` | what happened between the two, in seconds since 1970 and at most 31 days apart, and `before`: the last opening before that |
 | `GET`, `POST /api/v1/profiles/<id>/copies` | the copies of its browser data; with `{"copy": "<id>"}`, go back to that one |

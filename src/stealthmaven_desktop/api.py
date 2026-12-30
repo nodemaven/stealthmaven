@@ -589,14 +589,17 @@ class Agent:
         return {"configured": all(nodemaven_login(self.secrets))}
 
     def _ask(self, what: str, call: Callable, fresh: float, about: str = "") -> Any:
-        """An answer of the dashboard, asked again when the last one is older than `fresh`."""
+        """An answer of the dashboard, asked again when the last one is older than `fresh`.
+        One that comes late replaces no newer one, nor what was dropped with its key."""
         key = nodemaven_apikey(self.secrets)
         if not key:
             raise ApiError(409, "no NodeMaven dashboard key saved; add it in Settings")
-        at, said = self._answers.get((key, what, about), (0.0, None))
-        if time.time() - at > fresh:
+        answers, slot = self._answers, (key, what, about)
+        at, said = answers.get(slot, (0.0, None))
+        if (now := time.time()) - at > fresh:
             said = call(key, about) if about else call(key)
-            self._answers[key, what, about] = time.time(), said
+            if now >= answers.get(slot, (0.0, None))[0]:
+                answers[slot] = now, said
         return said
 
     def account(self, ask: bool = True) -> dict:
@@ -671,6 +674,8 @@ class Agent:
         ip = next((i for i in found if f"{i['order']}/{i['id']}" == asked), None)
         if not ip:
             raise ApiError(400, "static_ip: expected <order>/<id> of one of the static IPs")
+        if not ip["protocol"]:
+            raise ApiError(400, "static_ip: the order does not say that this is an HTTP proxy")
         if ip["protocol"] != "http":
             raise ApiError(400, "static_ip: browsers take no SOCKS5 proxy that needs a login")
         try:

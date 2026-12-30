@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from stealthmaven_desktop import account, proxycheck
+from stealthmaven_desktop import account, api, proxycheck
 from stealthmaven_desktop.api import Agent, ApiError
 from stealthmaven_desktop.child import launch_options
 from stealthmaven_desktop.keystore import (
@@ -188,7 +188,14 @@ def test_a_refused_key_shows_no_old_traffic(keyed, dashboard, monkeypatch):
 
 @pytest.mark.parametrize(
     "answer",
-    [(200, "<html>"), (200, []), (200, {"data": None}), (200, {"data": SECRET}), (500, SECRET)],
+    [
+        (200, "<html>"),
+        (200, []),
+        (200, {"data": None}),
+        (200, {"data": True}),
+        (200, {"data": SECRET}),
+        (500, SECRET),
+    ],
 )
 def test_an_answer_of_another_shape_is_no_traffic(keyed, dashboard, answer):
     dashboard.rules["/users/me"] = answer
@@ -251,6 +258,29 @@ def test_another_key_drops_what_the_old_one_said(keyed, dashboard):
     keyed.save_key({"key": "another-key"})
     keyed.cities({"country": "us"})
     assert dashboard.asked[-1][2] == "x-api-key another-key"
+
+
+def test_a_late_answer_replaces_no_newer_one(keyed, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(api.time, "time", lambda: now[0])
+
+    def late(key):  # the next one is asked and answered while this one is on its way
+        now[0] += 5
+        keyed._ask("me", lambda key: "new", 0)
+        now[0] += 5
+        return "old"
+
+    assert keyed._ask("me", late, 0) == "old"
+    assert keyed._answers[KEY, "me", ""] == (1005.0, "new")
+
+
+def test_a_late_answer_does_not_come_back_after_its_key_is_forgotten(keyed):
+    def late(key):
+        keyed.save_key({"key": ""})
+        return "old"
+
+    keyed._ask("me", late, 0)
+    assert keyed._answers == {}
 
 
 def test_the_browsers_process_does_not_get_the_key(tmp_path, monkeypatch):
@@ -430,6 +460,8 @@ def test_an_ip_that_cannot_be_read_is_left_out(keyed, dashboard):
     dashboard.ips[ORDER] |= {
         "two": {**good, "ip": "evil.example"},
         "three": {**good, "port": "none"},
+        "six": {**good, "port": 0},
+        "seven": {**good, "port": 65536},
         "four": {"ip": "192.0.2.9"},
         "five": None,
     }
@@ -451,6 +483,13 @@ def test_no_static_ip_but_the_accounts_own(keyed, dashboard):
     with refused(400) as caught:
         keyed.create({"name": "a", "static_ip": f"{ORDER}/one"})
     assert "SOCKS5" in str(caught.value)
+    for unknown in ("", None, "quic"):
+        dashboard.orders[0]["protocol"] = unknown
+        keyed._answers.clear()
+        assert keyed.static_ips()["ips"][0]["protocol"] == ""
+        with refused(400) as caught:
+            keyed.create({"name": "a", "static_ip": f"{ORDER}/one"})
+        assert "does not say" in str(caught.value)
     for asked in ("", "x/y", f"{ORDER}/two", 5, None):
         with refused(400):
             keyed.create({"name": "a", "static_ip": asked})

@@ -1,6 +1,6 @@
 import {
   api, queued, unqueue, expected, el, country, COUNTRIES, BROWSERS, isSocks, canChangeIp, proxyName, ago,
-  placeName, freshCheck, checkedOpen, seen, sure, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
+  placeName, samePlace, freshCheck, checkedOpen, seen, sure, problem, readProfiles, SYSTEMS, systemName, wantedOs, presentIp,
 } from "./lib.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -674,7 +674,7 @@ function checks(p, wrong, at) {
   const [proxy, place, system, own] = marks(p);
   const os = at && p.check?.os;
   const where = at && [at.city, country(at.country)].filter(Boolean).join(", ");
-  const near = at && at.city && p.proxy_kind === "nodemaven" && p.city && placeName(p.city) !== at.city
+  const near = at && at.city && p.proxy_kind === "nodemaven" && p.city && !samePlace(p.city, at.city)
     ? ` You asked for ${placeName(p.city)}. Most often it is a town near it, or the city of the IP is not known exactly.` : "";
   const follows = p.timezone || p.locale ? "Time zone or language is set by hand" : "Time zone and language follow it";
   const row = (mark, name, text) => el("li", { class: mark }, el("b", {}, mark === "bad" ? `${name}: fix this` : name), text);
@@ -1283,7 +1283,7 @@ function importView() {
   const good = file ? file.rows.filter((r) => !r.skip) : [];
   const cell = (r) => {
     if (r.body.proxy_url) return withoutLogin(r.body.proxy_url);
-    const place = r.body.country ? [r.body.city, country(r.body.country)].filter(Boolean).join(", ") : "NodeMaven, any country";
+    const place = r.body.country ? [r.body.city, r.body.region, country(r.body.country)].filter(Boolean).join(", ") : "NodeMaven, any country";
     return r.body.exit_os ? `${place}, ${SYSTEMS[r.body.exit_os] || r.body.exit_os}` : place;
   };
   return el("div", { class: "panel" },
@@ -1456,15 +1456,15 @@ function fixedPanel() {
           el("td", {}, ip.profiles.length ? named(ip.profiles.map(byId).filter(Boolean)) : "None"),
           el("td", { class: "act" }, ip.protocol === "http"
             ? button("New profile", () => withFixedIp(ip), { "data-k": `fixed:${ip.id}`, "aria-label": `New profile on ${ip.ip}` })
-            : el("span", { class: "sub" }, "SOCKS5 with a login: browsers cannot use it")))))
+            : el("span", { class: "sub" }, ip.protocol ? "SOCKS5 with a login: browsers cannot use it" : "Not known to be an HTTP proxy")))))
       : null);
 }
 
 function ownPanel() {
-  const fixed = new Set((fixedIps?.ips || []).map((ip) => `${ip.ip}:${ip.port}`));
+  const fixed = new Set((fixedIps?.ips || []).flatMap((ip) => ip.profiles));
   const own = new Map();
   for (const p of profiles) {
-    if (p.proxy_kind !== "custom" || fixed.has(proxyName(p))) continue;
+    if (p.proxy_kind !== "custom" || fixed.has(p.id)) continue;
     own.set(proxyName(p), [...(own.get(proxyName(p)) || []), p]);
   }
   const wrong = (ps) => ps.map(wrongWith).find((w) => w && w.at === 0);

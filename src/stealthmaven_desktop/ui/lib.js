@@ -94,6 +94,12 @@ export function country(code) {
 /** A city or region by the proxy's code for it: new_york_city is New York City. */
 export const placeName = (code) => code.replace(/_/g, " ").replace(/(^|[ (])(\p{L})/gu, (m) => m.toUpperCase());
 
+/** Whether two names are of one place, however they are written: sao_paulo, São Paulo. */
+export const samePlace = (a, b) => {
+  const [one, other] = [a, b].map((s) => s.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""));
+  return one === other;
+};
+
 export const COUNTRIES = CODES.map((c) => [c, country(c)]).sort((a, b) =>
   a[1].localeCompare(b[1])
 );

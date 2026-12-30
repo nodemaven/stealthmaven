@@ -87,7 +87,7 @@ def me(key: str) -> dict:
     """Bytes of traffic left, whether it is frozen, and whose proxy login this is."""
     said = _get(API + "users/me", key)
     left = said.get("data") if isinstance(said, dict) else None
-    if not isinstance(left, int):
+    if type(left) is not int:  # true is one too, for isinstance
         raise Unreachable
     return {
         "left": max(left, 0),
@@ -171,7 +171,9 @@ def static_url(key: str, order: str, proxy_id: str) -> str:
 
 
 def _protocol(order: dict) -> str:
-    return "socks5" if str(order.get("protocol", "")).lower().startswith("socks") else "http"
+    """http, socks5, or nothing when the order does not say one of them."""
+    said = str(order.get("protocol", "")).lower()
+    return {"http": "http", "socks": "socks5", "socks5": "socks5"}.get(said, "")
 
 
 def _try_order(key: str, order: str) -> dict[str, dict] | None:
@@ -202,5 +204,6 @@ def _order(key: str, order: str) -> dict[str, dict]:
             proxy["port"] = int(row["port"])
         except (KeyError, TypeError, ValueError):
             continue
-        good[proxy_id] = proxy
+        if 0 < proxy["port"] < 65536:
+            good[proxy_id] = proxy
     return good
