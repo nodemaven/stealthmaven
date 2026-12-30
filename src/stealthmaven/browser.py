@@ -13,6 +13,7 @@ has, a `Browser` has too.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -150,11 +151,13 @@ _COUNT_OWN_VOICES = """() => new Promise(done => chrome.tts.getVoices(
   voices => done(voices.filter(v => v.extensionId === chrome.runtime.id).length)))"""
 
 
-def wait_for_voices(context, timeout: float = 5.0) -> None:
+def wait_for_voices(context, timeout: float = 20.0) -> None:
     """Return once the browser lists the extension's voices. A page that asks for
     voices before the browser has registered them keeps the shorter list until it
-    is reloaded, and the first page is opened right after launch."""
+    is reloaded, and the first page is opened right after launch. That takes about a
+    second, and up to ten on a busy computer."""
     from patchright.sync_api import Error
+    from patchright.sync_api import TimeoutError as NotYet
 
     deadline = time.monotonic() + timeout
 
@@ -162,9 +165,13 @@ def wait_for_voices(context, timeout: float = 5.0) -> None:
         return worker.url.startswith("chrome-extension://") and worker.url.endswith(_VOICES_WORKER)
 
     try:
-        worker = next((w for w in context.service_workers if ours(w)), None)
-        if worker is None:
-            worker = context.wait_for_event("serviceworker", predicate=ours, timeout=timeout * 1000)
+        # The list is read again and again: the event can be missed.
+        while (worker := next(filter(ours, context.service_workers), None)) is None:
+            left = (deadline - time.monotonic()) * 1000
+            if left < 1:  # 0 would be no limit to the driver
+                raise TimeoutError
+            with contextlib.suppress(NotYet):
+                context.wait_for_event("serviceworker", predicate=ours, timeout=min(250, left))
         while worker.evaluate(_COUNT_OWN_VOICES) < _VOICES_COUNT:
             if time.monotonic() > deadline:
                 raise TimeoutError
