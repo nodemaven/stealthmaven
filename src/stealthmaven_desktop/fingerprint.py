@@ -146,9 +146,10 @@ def _agent(ua: str, headers: dict, differs: bool) -> str:
     brands = headers.get("Sec-CH-UA") or ""
     if "Headless" in ua or "Headless" in brands:
         return "The browser says that it runs without a window"
-    said, hinted = re.search(r"Chrome/(\d+)", ua), re.search(r'"Chromium";v="(\d+)"', brands)
-    if said and hinted and said[1] != hinted[1]:
-        return f"The browser says that it is version {said[1]} and version {hinted[1]}"
+    said = re.search(r"Chrome/(\d+)", ua)
+    for hinted in re.findall(r'"(?:Chromium|Google Chrome)";v="(\d+)"', brands):
+        if said and said[1] != hinted:
+            return f"The browser says that it is version {said[1]} and version {hinted}"
     return ""
 
 
@@ -235,7 +236,7 @@ def _blank(context, chromium: bool) -> tuple:
     for page in context.pages:
         if page.url in BLANK:
             return page, False
-    if not chromium:
+    if not chromium or not context.pages:
         return context.new_page(), True
     session = context.new_cdp_session(context.pages[0])
     try:

@@ -84,6 +84,7 @@ def test_a_worker_that_says_something_else_is_a_clash(where, field, value, what)
         ({}, {"Accept-Language": "en-US"}, "languages"),
         ({}, {"User-Agent": "another"}, "browser"),
         ({}, {"Sec-CH-UA": '"Chromium";v="149"'}, "browser"),
+        ({}, {"Sec-CH-UA": '"Chromium";v="150", "Google Chrome";v="149"'}, "browser"),
         ({}, {"Sec-CH-UA": '"HeadlessChrome";v="150", "Chromium";v="150"'}, "browser"),
         ({}, {"Sec-CH-UA-Platform": '"Linux"'}, "system"),
     ],
@@ -207,6 +208,22 @@ def test_a_history_that_cannot_be_written_leaves_the_browser_open(store, monkeyp
     monkeypatch.setattr(store, "mark", locked)
     opening.look(None, "", "150")
     assert "fingerprint not written" in capsys.readouterr().err
+
+
+def test_a_browser_without_a_tab_gets_one():
+    made = SimpleNamespace(url="about:blank")
+    context = SimpleNamespace(pages=[], new_page=lambda: made)
+    assert fingerprint._blank(context, chromium=True) == (made, True)
+
+
+def test_the_time_zone_of_the_ip_is_still_known_after_a_start(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    p = store.add(Profile(name="a", country="us", timezone="Asia/Tokyo"))
+    agent = Agent(store, Runner(store), Secrets(MemoryBackend()))
+    up = {"state": "running", "exit_country": "us", "exit_timezone": "America/Chicago"}
+    monkeypatch.setattr(agent.runner, "start", lambda *a, **k: {**up, "ip": "192.0.2.7"})
+    agent.start(p.id, {})
+    assert agent.get(p.id)["check"]["timezone"] == "America/Chicago"
 
 
 # In a process of its own: a driver started in this one stays with its thread.
